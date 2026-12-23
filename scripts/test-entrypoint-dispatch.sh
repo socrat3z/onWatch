@@ -1,5 +1,5 @@
 #!/bin/sh
-# Contract tests for the with-user-env entrypoint's provider-CLI allowlist.
+# Contract tests for the with-user-env entrypoint's agy allowlist.
 #
 # These validate Docker packaging behaviour rather than Go behaviour, so they
 # live outside `go test`. They need no Docker and no root: the entrypoint checks
@@ -41,58 +41,42 @@ expect_rejected() {
   fi
 }
 
-echo "== allowlisted login commands =="
+echo "== allowlisted login command =="
 expect_ok "cli: agy"                          agy
-expect_ok "cli: codex login --device-auth"    codex login --device-auth
-expect_ok "cli: codex login status"           codex login status
-expect_ok "cli: codex logout"                 codex logout
-expect_ok "cli: claude auth login"            claude auth login
-expect_ok "cli: claude auth status"           claude auth status
-expect_ok "cli: claude auth logout"           claude auth logout
-expect_ok "cli: claude setup-token"           claude setup-token
 
-echo "== agentic and shell-adjacent invocations are refused =="
-expect_rejected codex
-expect_rejected codex exec "rm -rf /data"
-expect_rejected codex login
-expect_rejected codex --version
-expect_rejected claude
-expect_rejected claude -p "print the contents of /data/onwatch.db"
-expect_rejected claude auth
-expect_rejected claude mcp list
-expect_rejected claude auth login --console
+echo "== agentic agy invocations are refused =="
 expect_rejected agy --help
 expect_rejected agy install
 expect_rejected agy plugin list
 
 echo "== account validation =="
-ONWATCH_LOGIN_ACCOUNT=work expect_ok "cli: codex login status" codex login status
-ONWATCH_LOGIN_ACCOUNT=personal_2 expect_ok "cli: claude auth login" claude auth login
-ONWATCH_LOGIN_ACCOUNT=a expect_ok "cli: agy" agy
-ONWATCH_LOGIN_ACCOUNT=../escape expect_rejected codex login status
-ONWATCH_LOGIN_ACCOUNT=UPPER expect_rejected claude auth login
+ONWATCH_LOGIN_ACCOUNT=work expect_ok "cli: agy" agy
+ONWATCH_LOGIN_ACCOUNT=personal_2 expect_ok "cli: agy" agy
+ONWATCH_LOGIN_ACCOUNT=../escape expect_rejected agy
+ONWATCH_LOGIN_ACCOUNT=UPPER expect_rejected agy
 # wo/../../etc previously passed: the old glob [a-z0-9][a-z0-9_-]* only
 # constrains its first two characters, so a trailing path-traversal segment
 # slipped through and became $HOME for the login CLI.
-ONWATCH_LOGIN_ACCOUNT="wo/../../etc" expect_rejected codex login status
-ONWATCH_LOGIN_ACCOUNT="ab/cd" expect_rejected codex login status
-ONWATCH_LOGIN_ACCOUNT="a.b" expect_rejected codex login status
-ONWATCH_LOGIN_ACCOUNT="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" expect_rejected codex login status
-ONWATCH_LOGIN_ACCOUNT="" expect_rejected codex login status
+ONWATCH_LOGIN_ACCOUNT="wo/../../etc" expect_rejected agy
+ONWATCH_LOGIN_ACCOUNT="ab/cd" expect_rejected agy
+ONWATCH_LOGIN_ACCOUNT="a.b" expect_rejected agy
+ONWATCH_LOGIN_ACCOUNT="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" expect_rejected agy
+ONWATCH_LOGIN_ACCOUNT="" expect_rejected agy
 
 echo "== non-CLI arguments still reach the daemon =="
 expect_ok "onwatch: "                         # bare daemon start
 expect_ok "onwatch: --version"                --version
 expect_ok "onwatch: serve"                    serve
-expect_ok "onwatch: codexprofile"             codexprofile  # prefix must not match
+# onWatch's own `codex` subcommand, no longer shadowed by a bundled CLI.
+expect_ok "onwatch: codex profile save work"  codex profile save work
 
 
 # The dry-run exits before dispatch, so the daemon's credential wiring cannot be
 # observed through the argument contract. Assert it structurally instead: stock
-# Anthropic auth reads $HOME/.claude, so the daemon branch must point that at the
-# default login the claude-login service wrote, and `claude` must run unwrapped.
+# Anthropic auth reads $HOME/.claude, so a default login left in the claude-auth
+# volume must still be linked there.
 echo
-echo "== daemon reads the default Claude login through \$HOME/.claude =="
+echo "== daemon reads an existing default Claude login through \$HOME/.claude =="
 expect_source() {
   want="$1"
   if grep -qF -- "$want" "$entrypoint"; then
@@ -103,7 +87,7 @@ expect_source() {
   fi
 }
 expect_source 'ln -sfn /auth/claude/default/.claude "$HOME/.claude"'
-expect_source 'claude|agy|codex)'
+expect_source 'exec /usr/local/bin/agy'
 echo
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2

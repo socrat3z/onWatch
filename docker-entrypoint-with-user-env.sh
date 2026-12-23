@@ -1,20 +1,15 @@
 #!/bin/sh
 set -eu
 
-# The bundled provider CLIs exist for exactly one job: the interactive OAuth
-# login that writes the token files onWatch polls. They are full agentic CLIs,
-# so anything beyond that job is refused here - an unrestricted `codex exec` or
-# `claude -p` in the daemon container would inherit every value in .env and the
-# writable /data mount.
-#
-# Isolation has two layers, and both matter:
-#   1. This allowlist, which bounds what the CLIs can be asked to do.
-#   2. The one-shot *-login services in
-#      docker-compose.override-with-user-env.yml, which run these commands
-#      without .env and without /data. Prefer those over `run --rm onwatch`.
+# The bundled agy CLI is a full agentic CLI, so the only invocation accepted here
+# is the bare one that runs its interactive OAuth login. Two layers matter:
+#   1. This allowlist, which bounds what the CLI can be asked to do.
+#   2. The one-shot agy-login service in
+#      docker-compose.override-with-user-env.yml, which runs it without .env
+#      and without /data. Prefer it over `run --rm onwatch agy`.
 #
 # Antigravity has no login subcommand: `agy` authenticates on first run and
-# logs out through the in-TUI /logout command, so bare `agy` is allowlisted.
+# logs out through the in-TUI /logout command.
 #
 # Validate the account before any privileged work or dry-run dispatch so a bad
 # alias can never create filesystem state. This account becomes $HOME for the
@@ -58,20 +53,12 @@ esac
 # Checked before any privileged work so scripts/test-entrypoint-dispatch.sh can
 # exercise it as an ordinary user with ONWATCH_ENTRYPOINT_DRY_RUN=1.
 case "${1:-}" in
-  agy|codex|claude)
-    case "$*" in
-      "agy") ;;
-      "codex login --device-auth"|"codex login status"|"codex logout") ;;
-      "claude auth login"|"claude auth status"|"claude auth logout"|"claude setup-token") ;;
-      *)
-        echo "onwatch: refusing to run '$*'" >&2
-        echo "onwatch: the bundled provider CLIs accept only these commands:" >&2
-        echo "  agy" >&2
-        echo "  codex login --device-auth | codex login status | codex logout" >&2
-        echo "  claude auth login | claude auth status | claude auth logout | claude setup-token" >&2
-        exit 64
-        ;;
-    esac
+  agy)
+    if [ "$*" != "agy" ]; then
+      echo "onwatch: refusing to run '$*'" >&2
+      echo "onwatch: the bundled agy CLI accepts only the bare 'agy' command" >&2
+      exit 64
+    fi
     if [ "${ONWATCH_ENTRYPOINT_DRY_RUN:-}" = "1" ]; then
       echo "cli: $*"
       exit 0
@@ -86,15 +73,13 @@ case "${1:-}" in
 esac
 
 case "${1:-}" in
-  codex) target_home=/home/nonroot; target_codex_home="/auth/codex/$account" ;;
-  claude) target_home="/auth/claude/$account"; target_codex_home= ;;
-  agy) target_home="/auth/antigravity/$account"; target_codex_home= ;;
-  *) target_home=/home/nonroot; target_codex_home="/auth/codex/default" ;;
+  agy) target_home="/auth/antigravity/$account" ;;
+  *) target_home=/home/nonroot ;;
 esac
 
 # Named Docker volumes are initially root-owned. The Antigravity CLI writes its
-# profile, Codex writes auth.json, Claude Code writes .credentials.json, and
-# GNOME Keyring writes encrypted session state - all below HOME.
+# profile and GNOME Keyring its encrypted session state below HOME; the codex
+# and claude volumes hold credential files that onWatch reads and refreshes.
 mkdir -p /data /auth/codex /auth/claude /auth/antigravity /tmp/onwatch-runtime/antigravity
 # Idempotent, non-overwriting migration from the former one-account volume
 # layouts. Old files remain available as a recovery copy until a later release.
@@ -110,9 +95,6 @@ if [ -d /legacy/antigravity-keyring ] && [ ! -d /auth/antigravity/default/.local
 # point, so the per-account directory has to be created here: the CLIs assume
 # an existing HOME and fail before the login prompt when it is missing.
 mkdir -p "$target_home"
-if [ "${1:-}" = "claude" ]; then
-  mkdir -p "$target_home/.claude"
-fi
 chown -R nonroot:nonroot /data /auth /tmp/onwatch-runtime
 
 exec gosu nonroot sh -c '
@@ -132,32 +114,20 @@ exec gosu nonroot sh -c '
   # against the same container-local credential store.
   eval "$(gnome-keyring-daemon --start --components=secrets)"
 
-  # Seeding the config once turns off session history, so the auth volume
-  # accumulates no transcripts. See docs/WITH_USER_ENV.md#volume-reference for the
-  # full list of files this volume ends up holding.
-  export CODEX_HOME="'${target_codex_home:-/auth/codex/default}'"
-  if [ ! -e "$CODEX_HOME/config.toml" ]; then
-    mkdir -p "$CODEX_HOME"
-    cat > "$CODEX_HOME/config.toml" <<CODEX_CONFIG
-[history]
-persistence = "none"
-CODEX_CONFIG
+  export CODEX_HOME=/auth/codex/default
+
+  if [ "${1:-}" = "agy" ]; then
+    exec /usr/local/bin/agy
   fi
 
-  case "${1:-}" in
-    claude|agy|codex)
-      cli="$1"
-      shift
-      exec "/usr/local/bin/$cli" "$@"
-      ;;
-  esac
-
-  # Stock Anthropic auth reads $HOME/.claude/.credentials.json. The login
-  # container writes the default account under /auth/claude/default/.claude, so
-  # point the daemon home at it. $HOME is container-local, so replacing a
-  # stray real directory is safe; an existing symlink is simply re-pointed.
-  if [ ! -L "$HOME/.claude" ]; then rm -rf "$HOME/.claude"; fi
-  ln -sfn /auth/claude/default/.claude "$HOME/.claude"
+  # A default Claude login made by an earlier image lives under
+  # /auth/claude/default/.claude. Stock Anthropic auth reads $HOME/.claude, so
+  # point the daemon home at it when it exists. $HOME is container-local, so
+  # replacing a stray real directory is safe.
+  if [ -d /auth/claude/default/.claude ]; then
+    if [ ! -L "$HOME/.claude" ]; then rm -rf "$HOME/.claude"; fi
+    ln -sfn /auth/claude/default/.claude "$HOME/.claude"
+  fi
 
   exec /app/onwatch "$@"
 ' -- "$@"

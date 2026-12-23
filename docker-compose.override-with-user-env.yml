@@ -1,5 +1,6 @@
-# Overlay for the with-user-env image: provider CLIs plus the D-Bus and
-# keyring plumbing their interactive OAuth needs.
+# Overlay for the with-user-env image: the agy CLI plus the D-Bus and keyring
+# plumbing its interactive OAuth needs, and credential volumes for Codex and
+# Claude accounts.
 #
 # This file is NOT auto-loaded - Compose only does that for the exact name
 # docker-compose.override.yml. Layer it explicitly:
@@ -22,9 +23,9 @@ services:
     pids_limit: 256
 
     # One volume per credential store, and nothing else - no source tree, no
-    # host paths, no shared HOME. Each holds only what its CLI needs to stay
-    # logged in, and deleting one means authenticating that provider again.
-    # docs/CODEX_SETUP.md lists exactly what lands in codex-auth.
+    # host paths, no shared HOME. Deleting one means authenticating that
+    # provider again. codex-auth takes one <alias>/auth.json per account;
+    # claude-auth keeps a default login made by an earlier image.
     #
     # The daemon still inherits ./onwatch-data:/data and env_file: .env from
     # docker-compose.yml. That is the daemon's own trust boundary; the login
@@ -50,30 +51,18 @@ services:
           memory: 32M
 
   # ---------------------------------------------------------------------------
-  # One-shot login services.
+  # One-shot login service.
   #
-  # These are NOT derived from the onwatch service. Each declares only the
-  # credential volume and environment its own provider needs, so a login never
-  # sees .env, /data/onwatch.db, another provider's tokens, or the published
-  # port. Verify that after any edit:
+  # It is NOT derived from the onwatch service. It declares only the Antigravity
+  # volumes and environment, so a login never sees .env, /data/onwatch.db,
+  # another provider's tokens, or the published port. Verify after any edit:
   #
   #   docker compose config
   #
-  # They reuse the image the onwatch service builds, so build it once first:
+  # It reuses the image the onwatch service builds, so build it once first:
   #
   #   docker compose build onwatch
-  #
-  # Then run the login you need. Each exits when the flow completes:
-  #
   #   docker compose --profile login run --rm agy-login
-  #   docker compose --profile login run --rm codex-login
-  #   docker compose --profile login run --rm claude-login
-  #
-  # To check or clear a login, override the command with any other allowlisted
-  # one, for example:
-  #
-  #   docker compose --profile login run --rm codex-login codex login status
-  #   docker compose --profile login run --rm claude-login claude auth status
   # ---------------------------------------------------------------------------
 
   # Antigravity authenticates on first run rather than through a subcommand:
@@ -89,37 +78,6 @@ services:
       AGY_CLI_DISABLE_AUTO_UPDATE: "true"
     volumes:
       - antigravity-auth:/auth/antigravity
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-
-  codex-login:
-    image: onwatch:latest
-    profiles: ["login"]
-    restart: "no"
-    command: ["codex", "login", "--device-auth"]
-    environment:
-      ONWATCH_LOGIN_ACCOUNT: ${ONWATCH_LOGIN_ACCOUNT:-default}
-    volumes:
-      - codex-auth:/auth/codex
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-
-  claude-login:
-    image: onwatch:latest
-    profiles: ["login"]
-    restart: "no"
-    command: ["claude", "auth", "login"]
-    environment:
-      ONWATCH_LOGIN_ACCOUNT: ${ONWATCH_LOGIN_ACCOUNT:-default}
-      DISABLE_AUTOUPDATER: "1"
-      DISABLE_TELEMETRY: "1"
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-    volumes:
-      - claude-auth:/auth/claude
     deploy:
       resources:
         limits:

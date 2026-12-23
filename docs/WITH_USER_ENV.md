@@ -1,8 +1,9 @@
 # with-user-env Image
 
-The optional container image that runs provider CLIs inside the container, for the
-providers whose quota data needs an interactive OAuth login rather than a static
-API key: **Antigravity** (`agy`), **Codex** (`codex`), and **Anthropic** (`claude`).
+The optional container image for **Antigravity** (`agy`), whose quota data needs
+an interactive OAuth login and a local CLI, plus credential volumes for several
+**Codex** and **Claude** accounts. Codex and Claude need no CLI in the image:
+onWatch reads their credential files directly.
 
 This is a fork-only addition. The stock `Dockerfile` and `docker-compose.yml` are
 untouched, so the default build is still upstream's distroless image.
@@ -15,14 +16,15 @@ untouched, so the default build is still upstream's distroless image.
 > container login path only.
 
 Each provider uses a root with one safe, stable credential folder per account.
-Choose a lowercase local name such as `work` or `personal`, then use it only for
-the one-shot login command:
+Choose a lowercase local name such as `work` or `personal`. For Antigravity, pass
+it to the one-shot login command:
 
 ```bash
-docker compose --profile login run --rm -e ONWATCH_LOGIN_ACCOUNT=work codex-login
-docker compose --profile login run --rm claude-login   # Claude: see Anthropic for a second account
 docker compose --profile login run --rm -e ONWATCH_LOGIN_ACCOUNT=work agy-login
 ```
+
+For Codex and Claude, copy a credential file in as described under
+[Authenticating](#authenticating).
 
 Omit `ONWATCH_LOGIN_ACCOUNT` for `default`. Names allow lowercase letters,
 numbers, `_`, and `-`, up to 32 characters. The dashboard discovers accounts,
@@ -106,7 +108,6 @@ of the two so the aliases differ.
 - [Authenticating](#authenticating)
   - [Codex](#codex)
   - [Anthropic](#anthropic)
-    - [The credential lock](#the-credential-lock)
   - [Antigravity](#antigravity)
   - [Checking and clearing a login](#checking-and-clearing-a-login)
 - [The trust boundary](#the-trust-boundary)
@@ -115,7 +116,7 @@ of the two so the aliases differ.
   - [Build-time supply chain](#build-time-supply-chain)
   - [Privilege drop](#privilege-drop)
 - [Volume reference](#volume-reference)
-- [Updating the pinned CLIs](#updating-the-pinned-clis)
+- [Updating the pinned CLI](#updating-the-pinned-cli)
 - [Testing](#testing)
 - [Measured resource budget](#measured-resource-budget)
 - [Troubleshooting](#troubleshooting)
@@ -125,20 +126,17 @@ of the two so the aliases differ.
 
 ## Why this image exists
 
-Most onWatch providers authenticate with an API key from `.env`. Three do not:
-their quota endpoints require an OAuth token that only the vendor's own CLI can
-mint, through an interactive browser flow.
+Most onWatch providers authenticate with an API key from `.env`. Antigravity does
+not: its quota comes from the `agy` language server, after an interactive browser
+login, and the default distroless image has no shell and no CLI. This image
+bundles `agy` so both the login and the polling happen inside the container.
 
-The default distroless image has no shell and no CLIs, so on a headless host there
-is no way to produce those tokens without installing the vendor CLIs on the host
-and copying credential files into the container. This image removes that step: it
-bundles the three CLIs purely so the login can happen **inside** the container,
-writing tokens to a named volume that onWatch then polls.
+Codex and Claude quota only needs the OAuth token file their CLI writes on any
+machine, so the image ships neither CLI.
 
-Polling itself reads token files, not CLIs - with one exception. With
-`ANTIGRAVITY_SOURCE=cli`, the daemon spawns `agy` as a subprocess and keeps it warm
-for five minutes (`agyDefaultWarmTTL`, `internal/api/antigravity_cli.go`). That
-exception drives the memory budget below.
+With `ANTIGRAVITY_SOURCE=cli`, the daemon spawns `agy` as a subprocess and keeps it
+warm for five minutes (`agyDefaultWarmTTL`, `internal/api/antigravity_cli.go`).
+That drives the memory budget below.
 
 ---
 
@@ -146,11 +144,11 @@ exception drives the memory budget below.
 
 | File | Purpose |
 |------|---------|
-| `Dockerfile.with-user-env` | Debian-based runtime with the `agy`, `codex`, and `claude` CLIs, D-Bus, and gnome-keyring |
-| `docker-compose.override-with-user-env.yml` | One volume per credential store, plus three isolated one-shot login services |
-| `docker-entrypoint-with-user-env.sh` | Allowlists the login commands, starts D-Bus and the keyring, then drops to the `nonroot` user |
+| `Dockerfile.with-user-env` | Debian-based runtime with the `agy` CLI, D-Bus, and gnome-keyring |
+| `docker-compose.override-with-user-env.yml` | One volume per credential store, plus the isolated one-shot `agy-login` service |
+| `docker-entrypoint-with-user-env.sh` | Allowlists the login command, starts D-Bus and the keyring, then drops to the `nonroot` user |
 | `scripts/test-entrypoint-dispatch.sh` | Allowlist contract tests (no Docker required) |
-| `scripts/test-with-user-env-image.sh` | Image smoke checks: staged binaries, pruning, UID drop, volume writability |
+| `scripts/test-with-user-env-image.sh` | Image smoke checks: bundled binary, absent CLIs, UID drop, volume writability |
 | `.github/workflows/ci.yml` (`with-user-env-image` job) | Runs both scripts and builds `linux/amd64` + `linux/arm64` |
 
 The image has these build stages:
@@ -159,8 +157,7 @@ The image has these build stages:
 |-------|------|------|
 | `modules`, `frontend` | `golang:1.25-alpine` | Download Go modules and bundle the dashboard JS (same as the stock Dockerfile) |
 | `builder` | `golang:1.25-alpine` | Compiles the static onWatch binary (shared with the stock Dockerfile) |
-| `cli-installer` | `debian:bookworm-slim` | Throwaway. Downloads and checksums the pinned CLI archives, stages one native binary each |
-| `runtime` | `debian:bookworm-slim` | Final image. Debian rather than distroless because the vendor CLIs are glibc binaries needing a Secret Service |
+| `runtime` | `debian:bookworm-slim` | Final image. Debian rather than distroless because `agy` is a glibc binary needing a Secret Service |
 
 ---
 
@@ -180,88 +177,60 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.override-with-user-env.yml
 ```
 
 Without either, plain `docker compose up -d` builds the stock upstream image and
-every login command below fails with `no such service: codex-login`.
+the login command below fails with `no such service: agy-login`.
 
 ---
 
 ## Authenticating
 
-Each provider logs in through its own one-shot service. Build the image once, then
-run only the logins you need. Each writes its tokens to a dedicated named volume
-and exits; onWatch polls the token files from then on.
+Antigravity logs in through its one-shot service. Codex and Claude take a
+credential file or token that you already have.
 
 ```bash
 docker compose build onwatch
 docker compose --profile login run --rm agy-login     # Antigravity
-docker compose --profile login run --rm codex-login   # Codex
-docker compose --profile login run --rm claude-login  # Anthropic
 ```
-
-The three flows are **not** the same. None of them needs a browser in the
-container, a published port, or a callback reaching the container.
 
 ### Codex
 
-Runs `codex login --device-auth`, the OAuth device flow. The CLI prints a URL and
-a short one-time code. Approve the code at `chatgpt.com` from any device with a
-browser; the CLI receives its tokens from the server. **Nothing is typed back into
-the container.**
+Copy the `auth.json` that `codex login` wrote on any machine into its own account
+folder, then restart (which also fixes the file's ownership):
 
-Tokens land in `auth.json` inside the `codex-auth` volume. onWatch reads that file
-via `CODEX_HOME=/home/nonroot/.codex`.
+```bash
+docker compose up -d
+docker compose exec -u nonroot onwatch mkdir -p /auth/codex/work
+docker compose cp ~/.codex/auth.json onwatch:/auth/codex/work/auth.json
+docker compose restart onwatch
+```
 
-For a second account, log in again and save it as a profile - see
-[Multi-Account Support](CODEX_SETUP.md#multi-account-support-v21112). Profiles live
-in `/data/codex-profiles/`, not in the auth volume.
+Repeat with another folder name for each account. Saved onWatch profiles in
+`/data/codex-profiles/` work too - see
+[Multi-Account Support](CODEX_SETUP.md#multi-account-support-v21112). OAuth
+refresh tokens rotate, so give onWatch a login that nothing else refreshes.
 
 ### Anthropic
 
-Runs `claude auth login`. The CLI prints an authorization URL. After you sign in,
-the browser cannot reach the CLI's local callback server from inside a container,
-so it displays a code instead. **Paste that code back into the container terminal**
-at the prompt.
+Claude accounts are stock onWatch; see
+[Multiple Anthropic Accounts](ANTHROPIC_ACCOUNTS.md). In this image, use either:
 
-Tokens land in `.credentials.json` inside the `claude-auth` volume, under
-`/auth/claude/default/.claude/`.
+- `ANTHROPIC_TOKEN`, or `ANTHROPIC_TOKEN_<NAME>` with an optional
+  `ANTHROPIC_REFRESH_TOKEN_<NAME>`, in `.env`
+- a copy of Claude Code's `.credentials.json` at
+  `./onwatch-data/anthropic-profiles/<name>.json`, then restart
 
-#### How the daemon reads the login
-
-The daemon uses stock onWatch Anthropic auth, which reads
-`$HOME/.claude/.credentials.json`. The entrypoint therefore symlinks the
-daemon's `$HOME/.claude` to `/auth/claude/default/.claude` before it starts, and
-the daemon refreshes that one login itself.
-
-The `claude-login` service shares no lock with the daemon, so avoid running
-`claude auth login` at the same moment the daemon refreshes.
-
-#### More than one Claude account
-
-The daemon reads only the `default` login directly. A second account is added as
-an onWatch [profile account](ANTHROPIC_ACCOUNTS.md#profile-accounts), which
-onWatch refreshes itself. Log in under its own name, copy that credentials file
-into the data directory, and restart:
+A default login made with `claude-login` on an earlier version of this image is
+still read from the `claude-auth` volume: the entrypoint links the daemon's
+`$HOME/.claude` to `/auth/claude/default/.claude` when that folder exists, and the
+daemon refreshes it itself. A login made under another name was never polled; copy
+it into the profiles folder:
 
 ```bash
-docker compose --profile login run --rm -e ONWATCH_LOGIN_ACCOUNT=work claude-login
 docker compose exec -u nonroot onwatch sh -c 'mkdir -p /data/anthropic-profiles && cp /auth/claude/work/.claude/.credentials.json /data/anthropic-profiles/work.json'
 docker compose restart onwatch
 ```
 
-Once onWatch refreshes the copy, the file left in `claude-auth` stops working.
-To log that account in again, repeat all three steps.
-
-Without an interactive flow in the container, set `ANTHROPIC_TOKEN` (the default
-account) or `ANTHROPIC_TOKEN_<NAME>` in `.env` instead.
-
-#### Auto-starting the five-hour session
-
-Upstream's opt-in **Auto-start five-hour session** setting (Beta, off by default,
-also `ANTHROPIC_AUTO_START_5H=true`) works in this image, because the image ships
-the `claude` CLI. Turning it on makes the daemon container run `claude -p`
-itself, with tools, hooks and MCP servers switched off. The entrypoint allowlist
-does not cover that call, and the CLI process inherits the daemon's environment,
-including the other provider keys from `.env`. Leave it off to keep the CLIs
-login-only.
+The image has no `claude` CLI, so upstream's five-hour auto-starter does not run
+here.
 
 ### Antigravity
 
@@ -284,14 +253,9 @@ To log out, use the in-TUI `/logout` command, or delete the two volumes.
 
 ### Checking and clearing a login
 
-Override the service command with any other allowlisted one:
-
-```bash
-docker compose --profile login run --rm codex-login  codex login status
-docker compose --profile login run --rm codex-login  codex logout
-docker compose --profile login run --rm claude-login claude auth status
-docker compose --profile login run --rm claude-login claude auth logout
-```
+The dashboard and `GET /api/accounts` report account health. To log out, delete
+the account's folder in its volume (or the profile file), or use `agy`'s in-TUI
+`/logout`.
 
 ---
 
@@ -302,16 +266,16 @@ overstates the isolation.
 
 ### Daemon container vs login containers
 
-| | `onwatch` daemon | `*-login` containers |
+| | `onwatch` daemon | `agy-login` container |
 |---|---|---|
 | `./onwatch-data:/data` host bind mount | **yes** (inherited from `docker-compose.yml`) | no |
 | `env_file: .env` - every provider secret | **yes** | no |
 | Published port 9211 | **yes** | no |
-| Credential volumes | all four | only its own provider's |
+| Credential volumes | all | Antigravity only |
 
-The login services are declared **from scratch** in the override rather than
-derived from the `onwatch` service, which is what keeps them clean. A Codex login
-cannot read your Anthropic tokens, your `.env`, or `onwatch.db`.
+The login service is declared **from scratch** in the override rather than
+derived from the `onwatch` service, which is what keeps it clean. It cannot read
+your Codex or Claude tokens, your `.env`, or `onwatch.db`.
 
 Verify this yourself after any Compose edit - do not take it on faith:
 
@@ -325,53 +289,21 @@ Confirm that `/data`, `ports:`, and your `.env` keys appear only under the
 
 ### The command allowlist
 
-The entrypoint accepts these and nothing else:
-
-```
-agy
-codex login --device-auth | codex login status | codex logout
-claude auth login | claude auth status | claude auth logout | claude setup-token
-```
-
-Every other invocation exits **64** without running - `codex exec`, bare `claude`,
-`claude -p`, `claude mcp list`, `agy install`, `agy plugin list`, and so on. These
-are full agentic CLIs; unrestricted, one invoked in the daemon container would
-inherit every value in `.env` and the writable `/data` mount.
+The entrypoint accepts exactly one CLI command, bare `agy`. Anything else starting
+with `agy` (`agy install`, `agy plugin list`, `agy --help`) exits **64** without
+running: it is a full agentic CLI, and unrestricted in the daemon container it
+would inherit every value in `.env` and the writable `/data` mount. Every other
+argument goes to onWatch.
 
 The check runs before any privileged work, which is what makes it testable without
-Docker. `scripts/test-entrypoint-dispatch.sh` pins the contract in both directions:
-allowlisted commands dispatch, agentic ones are rejected, and non-CLI arguments
-still reach the daemon.
-
-Changing the allowlist means changing that test in the same commit.
+Docker. `scripts/test-entrypoint-dispatch.sh` pins the contract in both
+directions. Changing the allowlist means changing that test in the same commit.
 
 ### Build-time supply chain
 
-Codex and Claude Code are installed as **verified binaries, not packages**:
-
-- Fetched by exact version from the npm registry as release tarballs.
-- Each archive SHA-256 checked against a pin in the Dockerfile before unpacking.
-- Reduced to its single native binary in the throwaway `cli-installer` stage.
-- `TARGETARCH` maps to an exact upstream path - no `find | head -1` heuristics, and
-  an unsupported architecture fails the build with a clear message.
-
-No package manager, install script, or dependency lifecycle hook runs at build
-time. No Bun, Node, npm, or `node_modules` reaches the final image. Nothing in the
-image can install or update a package.
-
-Upstream layout, pinned and guarded by `test -x` assertions:
-
-| Package | Path to binary |
-|---|---|
-| `@openai/codex-linux-x64` | `vendor/x86_64-unknown-linux-musl/bin/codex` |
-| `@openai/codex-linux-arm64` | `vendor/aarch64-unknown-linux-musl/bin/codex` |
-| `@anthropic-ai/claude-code-linux-x64` | `claude` |
-| `@anthropic-ai/claude-code-linux-arm64` | `claude` |
-
-Codex's `codex-code-mode-host` (67 MB) and its `codex-resources/voice` runtime
-(a 39 MB host binary plus bundled GStreamer libraries, about 50 MB in total) are
-pruned; a login uses neither. If a new Codex release adds another resource tree,
-check whether a login needs it before it ships in the image.
+`agy` is downloaded by exact release and its archive is checked against a SHA-512
+pin for each architecture. No package manager beyond `apt`, and no install script,
+runs at build time.
 
 ### Privilege drop
 
@@ -380,96 +312,45 @@ volumes (Docker creates them root-owned), then `gosu` drops to UID 65532 for the
 actual process. `exec` is used throughout, so PID 1 ends up being the real process
 and signals propagate correctly.
 
-The CLIs themselves live in `/opt/provider-cli`, root-owned and outside every
-writable volume.
-
-Chatty behaviour is off by default: Codex session history via a seeded
-`~/.codex/config.toml`, and Claude Code auto-update, telemetry, and non-essential
-traffic via environment variables.
+`agy` is installed root-owned in `/usr/local/bin`, outside every writable volume,
+and its auto-update is disabled.
 
 ---
 
 ## Volume reference
 
 One volume per credential store. No source tree, project directory, or host path is
-mounted into a login container. Deleting one volume logs out that provider only.
+mounted into the login container. Deleting one volume logs out that provider only.
 
 | Volume | Mounted at | Written by | Contents |
 |---|---|---|---|
-| `antigravity-profile` | `~/.gemini` | `agy` | CLI settings and profile |
-| `antigravity-keyring` | `~/.local/share/keyrings` | gnome-keyring | Encrypted OAuth session (Secret Service) |
-| `codex-auth` | `~/.codex` | `codex` + entrypoint | See below |
-| `claude-auth` | `~/.claude` | `claude` | `.credentials.json` |
-
-### What `codex-auth` actually holds
-
-This is a dedicated Codex **state** directory, not a credentials-only store:
-
-| Path | Written by | Purpose |
-|------|-----------|---------|
-| `auth.json` | `codex login` | The OAuth tokens onWatch reads |
-| `config.toml` | the entrypoint, once | Seeds `history.persistence = "none"` so no session transcripts accumulate |
-| other files | the Codex CLI | Anything else the pinned CLI version chooses to write, such as version or cache state |
-
-The seeded config is what keeps the volume small and transcript-free. It is not a
-guarantee that `auth.json` is the only file present.
+| `antigravity-auth` | `/auth/antigravity` | `agy` + gnome-keyring | Per-account profile and encrypted OAuth session |
+| `codex-auth` | `/auth/codex` | you, then onWatch | `<alias>/auth.json` |
+| `claude-auth` | `/auth/claude` | earlier images, then onWatch | `default/.claude/.credentials.json` |
+| `antigravity-profile`, `antigravity-keyring` | `/legacy/...` | earlier images | Copied to `default` on first start |
 
 ---
 
-## Updating the pinned CLIs
+## Updating the pinned CLI
 
-Antigravity is pinned by version and **SHA-512**; Codex and Claude Code are
-pinned by version and **SHA-256** in `Dockerfile.with-user-env`. Change a CLI's
-version, release locator, and both architecture checksums together in one
-reviewable commit.
+Antigravity is pinned by version and **SHA-512** in `Dockerfile.with-user-env`.
+Change the version, release ID, and both architecture checksums together.
 
-1. Pick the new version and record both architectures' checksums:
-
-   ```bash
-   CODEX_VERSION=0.171.0
-   CLAUDE_VERSION=2.1.330
-   for u in \
-     "https://registry.npmjs.org/@openai/codex/-/codex-${CODEX_VERSION}-linux-x64.tgz" \
-     "https://registry.npmjs.org/@openai/codex/-/codex-${CODEX_VERSION}-linux-arm64.tgz" \
-     "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-${CLAUDE_VERSION}.tgz" \
-     "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-${CLAUDE_VERSION}.tgz" ; do
-     echo "$(curl -sL "$u" | sha256sum | cut -d' ' -f1)  $u"
-   done
-   ```
-
-   Antigravity publishes the equivalent values in its platform manifests:
+1. Antigravity publishes the values in its platform manifests:
 
    ```bash
    curl -s https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
    curl -s https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json
    ```
 
-2. Update the applicable `*_VERSION`, release locator, and architecture checksum
-   build args. For Antigravity these are `AGY_VERSION`, `AGY_RELEASE_ID`, and the
-   two `AGY_SHA512_*` values.
+2. Update `AGY_VERSION`, `AGY_RELEASE_ID`, and the two `AGY_SHA512_*` values.
 3. Build both architectures: `./scripts/test-with-user-env-image.sh --all-arch`.
-4. Read the upstream release notes for changes to authentication, subcommand names,
-   or credential paths. **If a login command changed, update the allowlist in
-   `docker-entrypoint-with-user-env.sh` and its tests in the same commit.**
-   For `agy`, also check that the language server still serves at least one
-   readiness probe RPC (`antigravityProbeRPCs` in
-   `internal/api/antigravity_client.go`). The smoke test has no credentials, so
-   it cannot catch this: agy 1.5.x removed `GetUnleashData`, and polling stalled
-   with `quota service did not become ready` until the probe fell back to
-   `Heartbeat`/`GetUserStatus`. Quick check:
-   `docker run --rm --entrypoint sh <image> -c 'grep -a -c -e Heartbeat -e GetUserStatus /usr/local/bin/agy'`
-   must print a non-zero count.
+4. Check the release notes for changes to authentication or credential paths, and
+   that the language server still serves a readiness probe RPC
+   (`antigravityProbeRoutes` in `internal/api/antigravity_client.go`). The smoke
+   test has no credentials, so it cannot catch that.
 5. Re-measure image size and memory, and update
-   [Measured resource budget](#measured-resource-budget) with the new date and
-   versions.
-
-Finding the current versions:
-
-```bash
-curl -s https://registry.npmjs.org/@openai/codex/latest        | grep -o '"version":"[^"]*"'
-curl -s https://registry.npmjs.org/@anthropic-ai/claude-code/latest | grep -o '"version":"[^"]*"'
-curl -s https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
-```
+   [Measured resource budget](#measured-resource-budget).
 
 ---
 
@@ -484,17 +365,14 @@ process ownership, and Compose inheritance rather than Go behaviour.
 ./scripts/test-with-user-env-image.sh --all-arch   # + cross build for the other arch
 ```
 
-`test-entrypoint-dispatch.sh` covers 24 cases: every allowlisted login command
-dispatches, twelve agentic or malformed invocations are rejected with exit 64, and
-non-CLI arguments still route to the daemon (including that `codexprofile` is not
-treated as a `codex` prefix match).
+`test-entrypoint-dispatch.sh` checks that bare `agy` dispatches, that other `agy`
+invocations and malformed account names are rejected with exit 64, and that other
+arguments (including `onwatch codex profile save`) reach the daemon.
 
-`test-with-user-env-image.sh` covers: staged binaries report the pinned versions,
-Bun/Node/npm/`codex-code-mode-host`/`codex-resources/voice` are absent, PID 1 runs as UID 65532, allowlisted
-status commands dispatch while agentic ones are refused, and all four credential
-directories are writable by UID 65532. The `--all-arch` cross build is build-only -
-it proves the `TARGETARCH` mapping and checksums resolve on both architectures
-without needing qemu.
+`test-with-user-env-image.sh` covers: `agy` reports its version, no Codex, Claude,
+Bun, Node or npm binary is present, PID 1 runs as UID 65532, `agy install` is
+refused, and the credential directories are writable by UID 65532. The
+`--all-arch` cross build is build-only.
 
 Both run in CI on every push and pull request, alongside a `linux/amd64` +
 `linux/arm64` build.
@@ -504,7 +382,7 @@ Both run in CI on every push and pull request, alongside a `linux/amd64` +
 ## Measured resource budget
 
 Image and binary sizes measured **2026-11-22**, `linux/amd64`, Docker Desktop, with
-codex 0.171.0, claude-code 2.1.330, agy 1.5.14. The memory rows were measured
+agy 1.5.14, before the Codex and Claude CLIs were removed. The memory rows were measured
 **2026-10-25** with codex 0.164.0, claude-code 2.1.310, agy 1.4.7 and have not been
 re-measured since the bump:
 
@@ -562,8 +440,8 @@ healthy polling when the cap covers all active accounts. Monitor memory with
 real authenticated sessions before reducing the limit. The checked-in Compose
 files omit `--debug`; remove `command: ["--debug"]` from any local override too.
 
-The 512M on each `*-login` service is a ceiling for the interactive TUIs and has
-**not** been profiled - those flows need a terminal, so they were not measured.
+The 512M on the `agy-login` service is a ceiling for the interactive TUI and has
+**not** been profiled - that flow needs a terminal, so it was not measured.
 Treat it as a ceiling, not a requirement.
 
 Reproduce any of this:
@@ -574,30 +452,26 @@ docker stats --no-stream onwatch                # daemon steady state
 docker stats --no-stream                        # during an active login
 ```
 
-Re-measure after bumping a pinned CLI, and record the date and versions with the
+Re-measure after bumping the pinned CLI, and record the date and versions with the
 numbers: upstream native binaries change materially between releases.
 
 ---
 
 ## Troubleshooting
 
-**`no such service: codex-login`** - Compose is not loading the override. Set
+**`no such service: agy-login`** - Compose is not loading the override. Set
 `COMPOSE_FILE` in `.env` or pass both `-f` flags. See [Quick start](#quick-start).
 
 **`onwatch: refusing to run '<command>'` (exit 64)** - the command is not on the
 allowlist. That is intentional; see [The command allowlist](#the-command-allowlist).
-Use one of the listed commands, or the matching login service.
-
-**`executable file not found: codex`** - you are on the stock distroless image, not
-this one. Same fix as the first entry.
+Use the `agy-login` service.
 
 **`couldn't access control socket: .../keyring/control`** - harmless. gnome-keyring
 logs this while probing for an existing daemon before starting its own.
 
-**Login succeeds but onWatch shows no data** - confirm the daemon and the login
-service point at the same volume, and that the provider is enabled in `.env`
-(`ANTIGRAVITY_ENABLED`, `ANTIGRAVITY_SOURCE=cli`, etc.). Check with
-`docker compose --profile login run --rm codex-login codex login status`.
+**Login succeeds but onWatch shows no data** - confirm the provider is enabled in
+`.env` (`ANTIGRAVITY_ENABLED`, `ANTIGRAVITY_SOURCE=cli`) and check the account's
+health in the dashboard.
 
 **Credential files unwritable** - the entrypoint chowns the credential dirs to
 65532 at start, which requires the container to start as root. If you override
@@ -616,7 +490,6 @@ service point at the same volume, and that the provider is enabled in `.env`
   [Measured resource budget](#measured-resource-budget).
 - **arm64 binaries are checksum-verified but never executed in CI.** The
   cross-architecture job is build-only; running them would need qemu.
-- **The image is large** (342 MB) and carries three network-capable agent CLIs plus
-  Debian, D-Bus, gnome-keyring, and `libsecret-tools`. That is the cost of
-  in-container OAuth. If you can log in on a host and mount credentials, the stock
-  distroless image remains the smaller and smaller-attack-surface option.
+- **The image is large** because of `agy`, Debian, D-Bus, gnome-keyring, and
+  `libsecret-tools`. If you do not need Antigravity, the stock distroless image is
+  the smaller option.

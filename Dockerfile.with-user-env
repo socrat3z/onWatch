@@ -94,80 +94,13 @@ ENV ONWATCH_DB_PATH=/data/onwatch.db \
 USER nonroot
 ENTRYPOINT ["/app/onwatch"]
 
-# CLI installer stage: fetches the pinned Codex and Claude Code release archives
-# straight from the npm registry, verifies each SHA-256, and stages the single
-# native binary a login needs. No package manager, no piped install script, and
-# no dependency lifecycle hook runs here, so a given commit always produces the
-# same runtime binaries. Nothing but the staged binaries reaches the final image.
+# Default runtime stage: includes the Antigravity CLI plus the Linux Secret
+# Service dependencies its login uses. agy publishes glibc Linux binaries, so
+# this stage intentionally uses Debian instead of distroless or Alpine.
 #
-# To bump a CLI, follow the checklist in docs/WITH_USER_ENV.md#updating-the-pinned-clis -
-# the version and both checksums change together in one reviewable commit.
-FROM debian:bookworm-slim AS cli-installer
-
-# Set by BuildKit. TARGETARCH picks the artifacts; BUILDARCH decides whether the
-# staged binaries can actually be executed for the version check.
-ARG TARGETARCH
-ARG BUILDARCH
-
-ARG CODEX_VERSION=0.171.0
-ARG CODEX_SHA256_AMD64=e13d67afb0533cc6160b5f4140e4ad07e2acd87adbaa081bbf69b82e90cf4e55
-ARG CODEX_SHA256_ARM64=26ae27788c7d962ae64321aba4673f918b99b40c4655246930bf962fa5b81b01
-
-ARG CLAUDE_VERSION=2.1.330
-ARG CLAUDE_SHA256_AMD64=40ff30c5768723958032132065e6fcdd1e2dc3a2b3ff9a0bf36c6620ef1c40ef
-ARG CLAUDE_SHA256_ARM64=5460d42c696670f4fd2a7ec619719edda14a576b28ee3c289b348ade96efbf6d
-
-ARG NPM_REGISTRY=https://registry.npmjs.org
-
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/*
-
-# Upstream layout, pinned above and verified by the `test` guards below:
-#   @openai/codex-linux-<x64|arm64>      -> vendor/<triple>/bin/codex  (static musl)
-#   @anthropic-ai/claude-code-linux-<x64|arm64> -> claude              (glibc)
-RUN set -eu; \
-    case "${TARGETARCH:-}" in \
-      amd64) npm_arch=linux-x64; \
-             codex_triple=x86_64-unknown-linux-musl; \
-             codex_sha="$CODEX_SHA256_AMD64"; \
-             claude_sha="$CLAUDE_SHA256_AMD64" ;; \
-      arm64) npm_arch=linux-arm64; \
-             codex_triple=aarch64-unknown-linux-musl; \
-             codex_sha="$CODEX_SHA256_ARM64"; \
-             claude_sha="$CLAUDE_SHA256_ARM64" ;; \
-      *) echo "unsupported TARGETARCH: '${TARGETARCH:-<unset>}' (want amd64 or arm64)" >&2; exit 1 ;; \
-    esac; \
-    mkdir -p /tmp/dl /tmp/codex /tmp/claude /opt/provider-cli/codex; \
-    curl -fsSL -o /tmp/dl/codex.tgz \
-      "$NPM_REGISTRY/@openai/codex/-/codex-${CODEX_VERSION}-${npm_arch}.tgz"; \
-    curl -fsSL -o /tmp/dl/claude.tgz \
-      "$NPM_REGISTRY/@anthropic-ai/claude-code-${npm_arch}/-/claude-code-${npm_arch}-${CLAUDE_VERSION}.tgz"; \
-    printf '%s  %s\n' "$codex_sha"  /tmp/dl/codex.tgz  | sha256sum -c -; \
-    printf '%s  %s\n' "$claude_sha" /tmp/dl/claude.tgz | sha256sum -c -; \
-    tar -xzf /tmp/dl/codex.tgz  -C /tmp/codex  --strip-components=1; \
-    tar -xzf /tmp/dl/claude.tgz -C /tmp/claude --strip-components=1; \
-    test -x "/tmp/codex/vendor/${codex_triple}/bin/codex"; \
-    test -x /tmp/claude/claude; \
-    cp -a "/tmp/codex/vendor/${codex_triple}/." /opt/provider-cli/codex/; \
-    cp -a /tmp/claude/claude /opt/provider-cli/claude; \
-    rm -f /opt/provider-cli/codex/bin/codex-code-mode-host; \
-    rm -rf /opt/provider-cli/codex/codex-resources/voice; \
-    rm -rf /tmp/dl /tmp/codex /tmp/claude; \
-    if [ "${BUILDARCH:-}" = "${TARGETARCH:-}" ]; then \
-      /opt/provider-cli/codex/bin/codex --version; \
-      /opt/provider-cli/claude --version; \
-    else \
-      echo "cross-build for ${TARGETARCH}: skipping runtime version check"; \
-    fi
-
-# Default runtime stage: includes the Antigravity, Codex and Claude Code CLIs
-# plus the Linux Secret Service dependencies their logins use. These CLIs
-# publish glibc Linux binaries, so this stage intentionally uses Debian instead
-# of distroless or Alpine.
-#
-# The CLIs are here for exactly one purpose: the interactive OAuth login that
-# writes the token files onWatch reads. Nothing else in the image invokes them.
+# The CLI is here for the interactive OAuth login and for quota polling with
+# ANTIGRAVITY_SOURCE=cli. Codex and Claude accounts need no CLI: onWatch reads
+# their credential files directly (see docs/WITH_USER_ENV.md).
 FROM debian:bookworm-slim AS runtime
 
 # Antigravity's bootstrapper manifest provides immutable release URLs and SHA-512
@@ -182,7 +115,7 @@ ARG AGY_DOWNLOAD_BASE=https://storage.googleapis.com/antigravity-public/antigrav
 
 ARG VERSION=dev
 LABEL maintainer="onllm-dev"
-LABEL description="onWatch - API quota tracker with containerized Antigravity, Codex and Claude Code CLI logins"
+LABEL description="onWatch - API quota tracker with a containerized Antigravity CLI"
 LABEL version="${VERSION:-dev}"
 
 RUN set -eu; \
@@ -227,11 +160,6 @@ RUN groupadd --gid 65532 nonroot && \
     mkdir -p /data /auth/codex /auth/claude /auth/antigravity /tmp/onwatch-runtime/antigravity && \
     chown -R nonroot:nonroot /data /auth /home/nonroot /tmp/onwatch-runtime
 
-# Read-only, root-owned: the CLIs live outside every writable volume.
-COPY --from=cli-installer /opt/provider-cli /opt/provider-cli
-RUN ln -s /opt/provider-cli/codex/bin/codex /usr/local/bin/codex && \
-    ln -s /opt/provider-cli/claude /usr/local/bin/claude
-
 WORKDIR /app
 COPY --from=builder /build/onwatch /app/onwatch
 COPY --from=builder --chown=65532:65532 /data /data
@@ -246,9 +174,6 @@ ENV ONWATCH_DB_PATH=/data/onwatch.db \
 	CODEX_AUTH_ROOT=/auth/codex \
     ANTIGRAVITY_AUTH_ROOT=/auth/antigravity \
     CODEX_HOME=/auth/codex/default \
-    DISABLE_AUTOUPDATER=1 \
-    DISABLE_TELEMETRY=1 \
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     HOME=/home/nonroot \
     XDG_RUNTIME_DIR=/tmp/onwatch-runtime
 

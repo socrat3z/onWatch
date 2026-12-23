@@ -41,15 +41,12 @@ fi
 echo "== image size =="
 docker image inspect "$image" --format '{{.Size}} bytes'
 
-echo "== staged CLIs are the pinned native binaries =="
-docker run --rm --entrypoint /opt/provider-cli/codex/bin/codex "$image" --version
-docker run --rm --entrypoint /opt/provider-cli/claude "$image" --version
+echo "== bundled CLI is the pinned binary =="
 docker run --rm --entrypoint /usr/local/bin/agy "$image" --version
 
-echo "== pruned artifacts stayed out of the runtime image =="
-for path in /opt/bun /usr/local/bin/bun /usr/local/bin/node /usr/local/bin/npm \
-            /opt/provider-cli/codex/bin/codex-code-mode-host \
-            /opt/provider-cli/codex/codex-resources/voice; do
+echo "== CLIs and runtimes that must not be in the image =="
+for path in /opt/provider-cli /usr/local/bin/codex /usr/local/bin/claude \
+            /usr/local/bin/bun /usr/local/bin/node /usr/local/bin/npm; do
   if docker run --rm --entrypoint /bin/sh "$image" -c "test -e $path"; then
     echo "FAIL: $path present in runtime image" >&2
     exit 1
@@ -76,19 +73,12 @@ echo "ok:   PID 1 runs as UID 65532"
 docker rm -f "$cid" >/dev/null
 trap - EXIT
 
-echo "== login commands are allowlisted, agentic ones are not =="
-docker run --rm "$image" codex login status >/dev/null 2>&1 || true
-docker run --rm "$image" claude auth status >/dev/null 2>&1 || true
-echo "ok:   status commands dispatched (exit code reflects 'not logged in')"
-
-for bad in "codex exec pwd" "claude -p hi" "agy install"; do
-  # shellcheck disable=SC2086
-  if docker run --rm "$image" $bad >/dev/null 2>&1; then
-    echo "FAIL: '$bad' was not rejected" >&2
-    exit 1
-  fi
-  echo "ok:   '$bad' rejected"
-done
+echo "== agentic agy invocations are refused =="
+if docker run --rm "$image" agy install >/dev/null 2>&1; then
+  echo "FAIL: 'agy install' was not rejected" >&2
+  exit 1
+fi
+echo "ok:   'agy install' rejected"
 
 echo "== credential dirs are writable by UID 65532 =="
 docker run --rm --user 65532 --entrypoint /bin/sh "$image" -c \

@@ -130,7 +130,7 @@ Provider setup guides:
 - [Cursor Setup Guide](docs/CURSOR_SETUP.md)
 - [API Integration Setup Guide](docs/API_INTEGRATIONS_SETUP.md)
 - [Multiple Accounts Per Provider](docs/MULTI_ACCOUNT.md) - track two or more accounts of the same provider (Antigravity, Codex; Claude is covered by [ANTHROPIC_ACCOUNTS.md](docs/ANTHROPIC_ACCOUNTS.md))
-- [with-user-env Image](docs/WITH_USER_ENV.md) - optional fork container with in-container OAuth logins
+- [with-user-env Image](docs/WITH_USER_ENV.md) - optional fork container with the Antigravity CLI and multi-account credential volumes
 
 ### Run
 
@@ -670,20 +670,20 @@ The `docker-compose.yml` includes memory limits (64M limit, 32M reservation), lo
 
 ### Fork image: with-user-env
 
-This fork adds an optional image that runs provider CLIs inside the container, for
-the providers whose quota data needs an interactive OAuth login rather than a
-static API key: Antigravity (`agy`), Codex (`codex`), and Anthropic (`claude`).
+This fork adds an optional image with the Antigravity CLI (`agy`) inside the
+container, for its interactive OAuth login and quota polling, plus credential
+volumes for several Codex and Claude accounts.
 
 The stock `Dockerfile` and `docker-compose.yml` above are untouched, so the default
 build is still upstream's distroless image.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.override-with-user-env.yml up -d
-docker compose --profile login run --rm codex-login   # then authenticate per provider
+docker compose --profile login run --rm agy-login     # then authenticate Antigravity
 ```
 
 **See [with-user-env Image](docs/WITH_USER_ENV.md)** for the complete guide: the
-per-provider login flows, the trust boundary, the command allowlist, the pinned-CLI
+per-provider setup, the trust boundary, the command allowlist, the pinned-CLI
 update process, testing, and the measured resource budget.
 
 ### Troubleshooting

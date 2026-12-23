@@ -8,11 +8,11 @@ Stock behaviour the fork deliberately does **not** change: Anthropic authenticat
 
 ## 1. `with-user-env` container image
 
-Upstream's container is a distroless image with API keys only. Providers that need an interactive OAuth login (Claude Code, Codex, Antigravity) cannot log in there.
+Upstream's container is a distroless image, so Antigravity's interactive login and CLI polling cannot run there.
 
-- `Dockerfile.with-user-env` - Debian runtime with `codex` and `claude` pinned by version and SHA-256 (reduced to one native binary each) and `agy` fetched by its bootstrapper.
-- `docker-compose.override-with-user-env.yml` - one named volume per credential store and one-shot `agy-login` / `codex-login` / `claude-login` services that get no `.env` and no `/data`.
-- `docker-entrypoint-with-user-env.sh` - allowlists the exact login commands (anything else exits 64), validates `ONWATCH_LOGIN_ACCOUNT`, starts D-Bus and gnome-keyring, and symlinks the daemon's `$HOME/.claude` to the default Claude login so stock Anthropic auth finds it.
+- `Dockerfile.with-user-env` - Debian runtime with `agy`, pinned by version and SHA-512. No Codex or Claude CLI: upstream's multi-account support reads credential files.
+- `docker-compose.override-with-user-env.yml` - one named volume per credential store and a one-shot `agy-login` service that gets no `.env` and no `/data`.
+- `docker-entrypoint-with-user-env.sh` - allows only bare `agy` (other `agy` arguments exit 64), validates `ONWATCH_LOGIN_ACCOUNT`, starts D-Bus and gnome-keyring, and links the daemon's `$HOME/.claude` to a default Claude login left by an earlier image.
 - `scripts/test-entrypoint-dispatch.sh`, `scripts/test-with-user-env-image.sh` - dispatch and image checks.
 - `mise.toml` - build and push tasks for the image.
 - Docs: [WITH_USER_ENV.md](WITH_USER_ENV.md).
@@ -27,7 +27,7 @@ Upstream already supports multiple Codex, MiniMax and Alibaba Token Plan account
 - **Homepage grouping**: every multi-account provider renders as one card with one widget per account. The mapping lives in `MULTI_ACCOUNT_PROVIDER_KEYS` in `internal/web/static/fork_overlay.js`; stock Codex, MiniMax and Alibaba keep their upstream pickers and are only registered there so the homepage groups them.
 - Docs: [MULTI_ACCOUNT.md](MULTI_ACCOUNT.md).
 
-Anthropic multi-account is stock upstream ([ANTHROPIC_ACCOUNTS.md](ANTHROPIC_ACCOUNTS.md)), including its schema migration and header picker. The fork adds nothing to it, and the Home view shows upstream's primary Claude account only. In the `with-user-env` image only the default Claude login is read directly; more accounts are added as profile accounts ([WITH_USER_ENV.md](WITH_USER_ENV.md#anthropic)).
+Anthropic multi-account is stock upstream ([ANTHROPIC_ACCOUNTS.md](ANTHROPIC_ACCOUNTS.md)), including its schema migration and header picker. The fork adds nothing to it, and the Home view shows upstream's primary Claude account only. In the `with-user-env` image, Claude accounts come from `.env` tokens or profile files ([WITH_USER_ENV.md](WITH_USER_ENV.md#anthropic)).
 
 ## 3. Antigravity CLI fixes
 
