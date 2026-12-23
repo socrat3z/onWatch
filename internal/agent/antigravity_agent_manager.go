@@ -102,8 +102,11 @@ func (m *AntigravityAgentManager) Reload() {
 			continue
 		}
 		child, cancel := context.WithCancel(ctx)
-		tr := tracker.NewAntigravityTrackerForAccount(m.store, m.logger, acc.ID)
-		ag := NewAntigravityAgent(api.NewAntigravityClient(m.logger), m.store, tr, m.interval, m.logger, NewSessionManager(m.store, fmt.Sprintf("antigravity:%d", acc.ID), 15*time.Minute, m.logger))
+		// Every component of this account logs through one logger, so a line can
+		// always be traced to its alias.
+		logger := m.logger.With("account", def.Name)
+		tr := tracker.NewAntigravityTrackerForAccount(m.store, logger, acc.ID)
+		ag := NewAntigravityAgent(api.NewAntigravityClient(logger), m.store, tr, m.interval, logger, NewSessionManager(m.store, fmt.Sprintf("antigravity:%d", acc.ID), 15*time.Minute, logger))
 		ag.SetAccountContext(acc.ID, def.Name, def.AuthRoot)
 		ag.SetNotifier(m.currentNotifier())
 		ag.SetSourceCheck(func() string { return api.AntigravitySourceCLI })

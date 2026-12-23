@@ -1209,7 +1209,9 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 			// writer rotated the credentials. Any unsaved refresh state is now
 			// obsolete, so stop preferring the in-memory refresh token.
 			a.clearPendingTokens()
-			a.logger.Info("Anthropic token refreshed from credentials")
+			// This only reads what is stored; it says nothing about whether
+			// the token still works or an OAuth refresh happened.
+			a.logger.Info("Anthropic access token loaded from stored credentials")
 
 			// If we were paused due to auth failures and credentials changed, resume
 			if a.authPaused && newToken != a.lastFailedToken {
@@ -1422,7 +1424,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 			if retryToken := a.tokenRefresh(); retryToken != "" {
 				a.client.SetToken(retryToken)
 				a.lastToken = retryToken
-				a.logger.Info("Retrying with refreshed token")
+				a.logger.Info("Retrying with the access token re-read from stored credentials")
 				resp, err = a.client.FetchQuotas(ctx)
 				if err != nil {
 					if ctx.Err() != nil {

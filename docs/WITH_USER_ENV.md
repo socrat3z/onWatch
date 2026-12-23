@@ -239,9 +239,12 @@ Runs bare `agy`. Antigravity has **no login subcommand** - it authenticates on
 first run. Copy the printed authorization URL into a browser, sign in, paste the
 returned code back into the terminal, then exit the CLI.
 
-Its OAuth session lives in the Linux Secret Service rather than a file, which is
-why this image carries D-Bus and gnome-keyring. The profile and the keyring both
-live in the account's folder in the `antigravity-auth` volume.
+`agy` stores its OAuth session in the Linux Secret Service, or in a file under
+the account's home when it decides the keyring is unavailable. The profile and
+the login container's keyring both live in the account's folder in the
+`antigravity-auth` volume. The daemon runs one keyring of its own, outside that
+folder, so do not assume it can read a session that `agy-login` saved in a
+keyring. See [which storage an account uses](#troubleshooting).
 
 No `.env` setting is needed: the image sets `ANTIGRAVITY_AUTH_ROOT`, which enables
 the provider and polls every account through `agy`.
@@ -475,6 +478,26 @@ logs this while probing for an existing daemon before starting its own.
 account in the dashboard settings, then look for `agy` errors in
 `docker compose logs onwatch`.
 
+**`quota service did not become ready`** - the log line names the account and the
+last check that failed:
+
+| Last check | Meaning |
+|---|---|
+| `quota endpoint ... HTTP 500 (internal), agy is not signed in` | The daemon's `agy` has no usable login. Run `agy-login` for that account again. |
+| `quota endpoint ... HTTP <status>` | `agy` is up but its quota service refused the call. |
+| `API probe of ports [...]` | `agy` is listening, but no port answered like its language server. |
+| `port discovery` | `agy` has not opened a port yet, or was too slow to start. |
+| `agy exited early (...)` | The process ended by itself. `signal: killed` usually means the memory limit. |
+
+`agy` also keeps its own log per account. This shows which credential storage each
+account used, in both the login and the daemon runs:
+
+```bash
+docker compose exec onwatch sh -c 'grep -h "token storage\|eyring" /auth/antigravity/*/.gemini/antigravity-cli/log/*.log'
+```
+
+If logging in again does not help and the login run used the keyring, suspect that
+the daemon cannot read that session. This has not been tested with a real login.
 **An empty `default` Antigravity account you never logged in to** - earlier images
 created it from empty legacy volumes. Delete its folder and it stays gone:
 `docker compose exec onwatch rm -r /auth/antigravity/default`.

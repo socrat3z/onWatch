@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -223,6 +224,43 @@ func TestAntigravityManagerSettersAreSafeDuringReload(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+func TestAntigravityManagerLogsNameTheAccount(t *testing.T) {
+	// A path that does not exist makes the launch fail before any process starts.
+	t.Setenv("ANTIGRAVITY_CLI_PATH", filepath.Join(t.TempDir(), "does-not-exist"))
+	t.Setenv("ANTIGRAVITY_BASE_URL", "")
+	t.Setenv("TMPDIR", t.TempDir())
+
+	fx := newAntigravityManagerFixture(t)
+	logs := &lockedBuffer{}
+	fx.manager.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	fx.manager.SetAccountPollingCheck(func(int64) bool { return true })
+	writeAntigravityHome(t, fx.root, "work")
+	writeAntigravityHome(t, fx.root, "personal")
+	fx.manager.Reload()
+
+	const failure = "Failed to fetch Antigravity quotas"
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(logs.String(), failure) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected a failed poll per account, got:\n%s", logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	failed := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if n := strings.Count(line, "account=work") + strings.Count(line, "account=personal"); n != 1 {
+			t.Errorf("log line must name its account exactly once: %s", line)
+		}
+		if strings.Contains(line, failure) {
+			failed["work"] = failed["work"] || strings.Contains(line, "account=work")
+			failed["personal"] = failed["personal"] || strings.Contains(line, "account=personal")
+		}
+	}
+	if !failed["work"] || !failed["personal"] {
+		t.Errorf("each account's failure must carry its own alias, got %v", failed)
+	}
 }
 
 func TestAccountCLIEnvCreatesAPrivateRuntimeDirectory(t *testing.T) {

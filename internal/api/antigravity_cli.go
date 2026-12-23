@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,9 +40,14 @@ const (
 	agyMaxFailures      = 2
 )
 
-// agyPollSerial serializes polls so two accounts never launch or query agy at
-// the same time. It bounds concurrency only - resident memory is bounded
-// separately by the residency cap below.
+// agyPollSerial serializes launches so two accounts never start agy at the same
+// time. A poll of an already warm session does not take it, so an account whose
+// agy never becomes ready cannot hold up healthy ones for the whole readiness
+// timeout. It bounds concurrency only - resident memory is bounded separately
+// by the residency cap below.
+//
+// Lock order: agyPollSerial before any runner's mu. Never wait for it while
+// holding a mu, because admission takes the evicted runner's mu.
 // It is process-wide because each account owns a distinct runner.
 var agyPollSerial = make(chan struct{}, 1)
 
@@ -266,6 +273,9 @@ func resolveAgyPath() (string, error) {
 
 // Fetch ensures a ready agy session and returns a CLI-sourced snapshot.
 func (r *AntigravityCLIRunner) Fetch(ctx context.Context) (*AntigravitySnapshot, error) {
+	if snap, err, warm := r.fetchWarm(ctx); warm {
+		return snap, err
+	}
 	select {
 	case agyPollSerial <- struct{}{}:
 		defer func() { <-agyPollSerial }()
@@ -279,13 +289,34 @@ func (r *AntigravityCLIRunner) Fetch(ctx context.Context) (*AntigravitySnapshot,
 		r.recordFailureLocked()
 		return nil, err
 	}
+	return r.queryLocked(ctx)
+}
 
+// fetchWarm polls the current session without waiting for agyPollSerial. warm
+// is false when there is no healthy session and the caller has to launch one.
+func (r *AntigravityCLIRunner) fetchWarm(ctx context.Context) (snap *AntigravitySnapshot, err error, warm bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sess == nil {
+		return nil, nil, false
+	}
+	if !r.sessionHealthy(ctx) {
+		// Free its memory now: the wait for a launch slot can be long.
+		r.teardownLocked()
+		return nil, nil, false
+	}
+	snap, err = r.queryLocked(ctx)
+	return snap, err, true
+}
+
+// queryLocked reads quotas from the live session. Caller must hold r.mu.
+func (r *AntigravityCLIRunner) queryLocked(ctx context.Context) (*AntigravitySnapshot, error) {
 	conn := r.sess.conn
 	summary, status, err := r.post(ctx, conn, agyQuotaSummaryRPC)
 	if err != nil || status != http.StatusOK {
 		r.recordFailureLocked()
 		if err == nil {
-			err = fmt.Errorf("antigravity cli: quota summary status %d", status)
+			err = fmt.Errorf("antigravity cli: quota summary: %s", describeAgyStatus(status, summary))
 		}
 		return nil, err
 	}
@@ -389,31 +420,76 @@ func (r *AntigravityCLIRunner) launch(binPath string) (*agySession, error) {
 }
 
 // awaitReady polls until the quota endpoint parses, since a fresh agy can bind
-// a port before its token source and quota service are initialized.
+// a port before its token source and quota service are initialized. A failure
+// wraps ErrAgyNotReady and names the last check that failed.
 func (r *AntigravityCLIRunner) awaitReady(ctx context.Context, sess *agySession) (*AntigravityConnection, error) {
 	deadline := time.Now().Add(agyReadinessTimeout)
 	pid := sess.cmd.Process.Pid
+	var lastErr error
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		ports, err := r.client.discoverPorts(ctx, pid)
-		if err == nil && len(ports) > 0 {
-			if conn, _ := r.client.probeForConnectAPI(ctx, ports, sess.csrfToken); conn != nil {
-				if _, status, perr := r.post(ctx, conn, agyQuotaSummaryRPC); perr == nil && status == http.StatusOK {
-					return conn, nil
-				}
-			}
+		conn, err := r.checkReady(ctx, pid, sess.csrfToken)
+		if err == nil {
+			return conn, nil
 		}
+		lastErr = err
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-sess.waitDone:
-			return nil, ErrAgyNotReady
+			return nil, fmt.Errorf("%w: agy exited early (%v), last check: %v", ErrAgyNotReady, sess.cmd.ProcessState, lastErr)
 		case <-time.After(agyReadinessPoll):
 		}
 	}
-	return nil, ErrAgyNotReady
+	return nil, fmt.Errorf("%w after %s, last check: %v", ErrAgyNotReady, agyReadinessTimeout, lastErr)
+}
+
+// checkReady makes one readiness attempt. Its error names the stage that failed
+// and is safe to log: it never contains a response body or terminal output.
+func (r *AntigravityCLIRunner) checkReady(ctx context.Context, pid int, csrfToken string) (*AntigravityConnection, error) {
+	ports, err := r.client.discoverPorts(ctx, pid)
+	if runtime.GOOS == "linux" && errors.Is(err, exec.ErrNotFound) {
+		// procfs was already read and showed no port; only the optional ss and
+		// netstat fallbacks are missing, as in the container image.
+		err = nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("port discovery: %w", err)
+	}
+	if len(ports) == 0 {
+		return nil, errors.New("port discovery: agy is not listening on any port")
+	}
+	conn, err := r.client.probeForConnectAPI(ctx, ports, csrfToken)
+	if err != nil {
+		return nil, fmt.Errorf("API probe of ports %v: %w", ports, err)
+	}
+	body, status, err := r.post(ctx, conn, agyQuotaSummaryRPC)
+	if err != nil {
+		return nil, fmt.Errorf("quota endpoint on port %d: %w", conn.Port, err)
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("quota endpoint on port %d: %s", conn.Port, describeAgyStatus(status, body))
+	}
+	return conn, nil
+}
+
+// describeAgyStatus turns a failed agy answer into fixed, loggable text. The
+// body is only matched against known values, never quoted.
+func describeAgyStatus(status int, body []byte) string {
+	text := fmt.Sprintf("HTTP %d", status)
+	var connectErr struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &connectErr) == nil && isConnectErrorCode(connectErr.Code) {
+		text += " (" + connectErr.Code + ")"
+	}
+	// agy 1.5.x keeps running when signed out and answers 500 "internal".
+	if bytes.Contains(body, []byte("not logged into Antigravity")) {
+		text += ", agy is not signed in: log this account in again"
+	}
+	return text
 }
 
 // sessionHealthy returns true if the current session still serves quota data.
