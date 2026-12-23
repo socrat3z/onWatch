@@ -147,7 +147,7 @@ The dashboard shows:
 
 API Integrations can also be queried through the read-only backend API:
 
-- `GET /api/api-integrations/current`
+- `GET /api/api-integrations/current` (`?view=counts` returns only the request count per integration)
 - `GET /api/api-integrations/history?range=6h`
 - `GET /api/api-integrations/health`
 

@@ -1,168 +1,83 @@
-# Downstream Fork Architecture Guidelines & Clean-Merge Criteria
+# Fork architecture and upstream adoption
 
-## Executive Summary
-This document establishes the architectural standards, design patterns, and evaluation criteria for maintaining this downstream fork (`onWatch` fork-overlay). Its goal is to allow the repository to continuously incorporate upstream changes (`onllm-dev/onWatch`) with near-zero merge conflicts, high visibility of fork deltas, and minimal maintenance overhead.
+Use upstream onWatch as the default implementation. Keep a fork extension when it supplies behavior that the deployment still needs. The [feature inventory](FORK_FEATURES.md) records the current comparison, the remaining differences and proposed removals.
 
----
+## Decide what to keep
 
-## 1. The Downstream Fork Dilemma
+Compare the same user workflow on both branches. Follow it from configuration and credentials through polling, storage, API responses and the displayed result. A matching feature name is only the starting point.
 
-In long-lived software forks, the primary risk is **divergence entropy**:
-- Every line modified directly inside an upstream file creates a collision surface.
-- Upstream refactors or bug fixes in those files result in three-way merge conflicts (`UU`).
-- Over months, resolving these conflicts manually leads to accidental regression of upstream fixes or silent corruption of fork features.
+| Evidence | Decision | Example |
+|---|---|---|
+| Upstream covers the workflow and existing data | Use upstream and remove the duplicate implementation, wiring and obsolete tests. | Claude account discovery and OAuth refresh |
+| Upstream covers the common path | Keep only the extra behavior at the point where it differs. | Antigravity's upstream runner plus a shared resident process cap |
+| Upstream requires a different source of truth | Document and verify migration before retiring the old path. | Native Codex homes to saved profiles |
+| The user experience differs intentionally | Keep that difference close to presentation and share underlying data handling. | Compact Home and upstream provider detail pages |
+| Equivalence is unclear | Record the specific check needed before removing the extension. | Account identity after a keyring restart |
 
-To eliminate divergence entropy, the repository must transition from **invasive patching** (editing upstream files in-place) to an **overlay & extension architecture** (wrapping upstream code via well-defined boundaries).
+Prefer deleting duplicate code over adding another abstraction. Introduce a shared manager, registry or wrapper only when it removes repeated behavior and preserves the existing lifecycle. Use the repository's dispatch style for ordinary additions.
 
----
+## Where changes belong
 
-## 2. Core Architectural Principles
+**Keep existing upstream functions in their original files.** Edit the existing function where the behavior changes. Extract genuinely new fork logic into a focused helper when it makes the integration easier to follow. Moving an upstream function into an overlay makes subsequent upstream changes harder to merge.
 
-### Principle 1: Additive Over Modifying (Open-Closed Principle for Forks)
-- **Rule**: Upstream files are *closed for modification*, *open for extension*.
-- Additive files (new files in existing directories or dedicated subpackages like `internal/account/`) merge with upstream with **0% conflict probability**. Git never conflicts on new files added solely in a fork.
-- Any new struct, handler, helper, or test should be placed in an additive file rather than appended to an existing upstream file.
+| Area | Existing integration point | Fork responsibility |
+|---|---|---|
+| Startup | `cmd/onwatch/main.go` | `main_overlay.go` wires the Antigravity account manager. Codex uses the upstream manager. |
+| Account discovery | `internal/agent/codex_agent_manager.go` | `codex_agent_manager_overlay.go` handles native homes. `internal/account/` validates and discovers directories. |
+| HTTP | `internal/web/server.go` | `registerForkOverlayRoutes(mux, p, handler)` in `server_overlay.go` registers fork routes with the configured base path. Extend existing handlers in place. |
+| Storage | `internal/store/store.go` | `migrateForkOverlaySchema()` runs after `migrateSchema()`. Keep fork columns, backfills and indexes in `fork_schema_overlay.go`. |
+| Dashboard | `internal/web/frontend/legacy.js` and `internal/web/templates/` | Put fork-only behavior and styles in `internal/web/static/fork_overlay.js` and `fork_overlay.css`. Keep upstream rendering functions in their original source. |
+| Tests | Existing package tests and `internal/web/frontend/test/` | Keep tests for user-visible behavior when the implementation changes. Use focused overlay tests for fork-only boundaries. |
 
-#### The Function Placement Invariant (What Belongs Where)
-To maintain a predictable codebase and avoid catastrophic merge conflicts:
-1. **Only NEW functions and overlay-specific types belong in new files**:
-   - Entirely new functions, new types, new HTTP handlers, and overlay registration hooks belong in `*_overlay.go`, `fork_overlay.js`, `fork_overlay.css`, or dedicated packages (`internal/account/`).
-2. **Existing upstream functions with additions MUST remain in their original main files**:
-   - If a function already existed in upstream and receives additions, extensions, or parameter adaptations for fork features, **it must remain in the upstream file**.
-   - **Anti-Pattern (PROHIBITED)**: Moving an existing upstream function into an `*_overlay.go` file to artificially minimize the diff of the upstream file. This destroys `git blame`, causes three-way merge conflicts (`delete/modify` collisions) on every future upstream pull, and scatters standard package behavior.
-   - **Proper Pattern**: Keep the upstream function in place. If the fork-specific logic within it is substantial, extract *only the new helper function* into an overlay file and invoke it from the original upstream function.
+Use `*_overlay.go` and `*_overlay_test.go` for new extensions to existing packages where that name helps identify ownership. A small change to an existing function can be easier to maintain than a new extension point. Review the behavior and merge surface instead of counting changed lines.
 
-### Principle 2: Minimal-Touch Boundary (Single-Line Hooks)
-- When upstream execution flow must invoke fork functionality, the intrusion into upstream structural files must be reduced to a **minimal hook point** (ideally 1 to 3 lines):
-  ```go
-  // GOOD: Single-line hook in upstream server.go
-  registerForkOverlayRoutes(mux, s.store, s.logger)
-  ```
-  ```go
-  // BAD: 80 lines of custom route handlers and switch cases pasted directly into upstream handlers.go
-  ```
-- Note: Minimal-touch boundaries apply to **structural integration points** (server route registration, startup hooks, schema runner dispatch). They do not mandate moving existing upstream business logic functions into overlay files.
-### Principle 3: Pluggable Registries Over Monolithic Switches
-- Upstream dispatchers often use hardcoded `switch` statements (e.g., matching CLI commands, provider names, or HTTP routes).
-- Do not add new `case` branches directly inside upstream switches.
-- Instead, introduce a delegate or registry lookup:
-  ```go
-  if handled, err := overlay.HandleSubcommand(action, args); handled {
-      return err
-  }
-  ```
-- **Current HTTP boundary**: `internal/web/server.go` calls
-  `registerForkOverlayRoutes` once. All downstream routes are registered in
-  `internal/web/server_overlay.go`. Fork-only account response/session helpers
-  live in `internal/web/current_accounts_overlay.go` rather than the monolithic
-  upstream handler file.
+## Compatibility checks
 
-### Principle 4: Decoupled Database Migrations (Isolated DDL Sequences)
-- **Do not interleave fork schema changes into upstream's linear `migrateSchema()` version numbers.**
-- If upstream is at schema version 8 and the fork introduces version 9, upstream's future release of version 9 will collide destructively.
-- **Pattern**:
-  1. Let upstream run its `migrateSchema(db)` untouched.
-  2. Execute a secondary fork migration runner: `migrateForkOverlaySchema(db)` using either independent version tracking (`fork_schema_version`) or strictly idempotent `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE ... ADD COLUMN` statements with column existence checks.
-- **Current boundary**: `internal/store/store.go` contains only the post-upstream
-  invocation. Fork DDL, indexes, and data backfills live in
-  `internal/store/fork_schema_overlay.go`; its boundary test verifies that the
-  upstream runner does not apply fork columns and that the overlay is idempotent.
+### Accounts and credentials
 
-### Principle 5: Overlay Asset Architecture (CSS & JavaScript)
-- Monolithic frontend files (`app.js`, `style.css`, `dashboard.html`) are the highest-conflict files in web applications.
-- **Rule**: Do not insert hundreds of lines into `frontend/legacy.js` (the source of the generated `app.js`) or `style.css`. Never edit `static/app.js` by hand.
-- **Pattern**:
-  - Fork JavaScript lives in `internal/web/static/fork_overlay.js`.
-  - Fork CSS lives in `internal/web/static/fork_overlay.css`.
-  - Upstream templates include the overlay via a single link/script tag:
-    ```html
-    <link rel="stylesheet" href="/static/fork_overlay.css">
-    <script defer src="/static/fork_overlay.js"></script>
-    ```
-  - `fork_overlay.js` uses standard DOM event delegation (`document.addEventListener('DOMContentLoaded', ...)`), mutation observers, or window hooks to enhance upstream UI components non-invasively.
+- Keep the provider, durable account ID, external identity and display alias distinct. Renaming an alias must preserve history and credential paths. Resolve default accounts through the provider's own rules.
+- Follow the same selected account through current quotas, history, insights, summaries, sessions and cycle queries. Verify that a failed switch identifies any retained data from the previous account.
+- Preserve the combined API shape for zero, one and several visible accounts. Distinguish an enumeration failure from a successful empty result. Check disabled accounts before building expensive summaries.
+- Give each rotating credential one refresh owner. Exercise the default login, a named login, an alias collision, relogin and restart before removing a credential source. Never log tokens or raw authentication prompts.
+- Keep the [container login service](WITH_USER_ENV.md) isolated from daemon data and unrelated credentials. A change to the entrypoint allowlist belongs with its dispatch test. Review memory limits together with the resident session cap.
 
-### Principle 6: Facade & Decorator Pattern for Core Components
-- When fork logic needs to enhance an upstream agent, store, or client:
-  - Do not edit the upstream struct definition or methods.
-  - Wrap the upstream struct inside a fork manager or decorator struct:
-    ```go
-    type MultiAccountAgentManager struct {
-        provider string
-        agents   map[int64]*upstream.AnthropicAgent
-    }
-    ```
-  - This allows upstream to freely refactor `AnthropicAgent` internals without breaking the outer manager.
-- **Current startup boundary**: `cmd/onwatch/main_overlay.go` coordinates all
-  fork account managers. The upstream startup path has one hook each for
-  construction, notifier wiring, and agent registration.
+### SQLite and upgrades
 
-### Principle 7: Hermetic & Portable Testing
-- Tests added by the fork must respect the strict isolation rules:
-  - Redirect all home directory lookups (`HOME`, `USERPROFILE`, `LOCALAPPDATA`).
-  - Bind exclusively to `127.0.0.1` (never wildcard `0.0.0.0` or empty host which trigger OS firewall prompts).
-  - Use graceful child process termination and wait routines to release file locks on Windows and Unix alike.
+- Keep fork migrations idempotent and outside upstream's migration sequence. Use parameterized queries. Filter by account before applying range limits or sampling.
+- Check fresh databases, a copied upstream database, a copied fork database and a second open after migration. Include two accounts with the same model name, historical default rows and a removed account.
+- Before retiring a schema extension, establish how upstream will read existing records and enforce uniqueness. Test rollback on a copy. Removing the migration call alone cannot restore the old schema.
+- Review query costs with accumulated history. Current quota cards should avoid fetching full cycle history. Limit rows before per-row enrichment where the result permits it.
 
----
+### Dashboard and assets
 
-## 3. The 10 Fork PR & Refactoring Evaluation Criteria
+- Keep `provider=both` and existing account selection keys compatible with saved links and preferences. Optional integrations should load independently of current quotas. Use the existing lazy-loading helper for below-fold tables.
+- Distinguish a missing snapshot, a real zero, stale data and a failed request. Use the stored capture time for `snapshotAt`. Check first load, retry, refresh failure, account switching and keyboard navigation.
+- Edit dashboard source in `internal/web/frontend/`. The generated `internal/web/static/app.js` is committed. Regenerate it with `./app.sh --generate` after source changes. Never edit the bundle by hand.
+- `templates/layout.html` loads the versioned classic overlay after the bundle. The bundle has private scope. Expose only required names through the existing `Object.assign(globalThis, ...)` block in `legacy.js`. Keep `frontend/test/fork_overlay.test.js` aligned with that boundary. Use the configured base path for assets and API requests.
 
-When reviewing changes or designing new fork features, evaluate against these criteria:
+## Compare an upstream revision
 
-| # | Criterion | Target | Verification Check |
-|---|---|---|---|
-| **C1** | **Structural Touchpoint Minimization** | $\le 5$ touched lines per structural file | Structural files (`server.go`, `main.go`, `store.go`) contain only hook invocations. |
-| **C2** | **Upstream Function Integrity** | 100% upstream functions stay in place | Zero functions from `upstream/main` relocated to `*_overlay.go` files. |
-| **C3** | **Additive File Segregation** | $> 90\%$ of new code in dedicated files | Genuinely new code lives in `*_overlay.go`, `*_ext.go`, or dedicated packages (`internal/account/`). |
-| **C4** | **Isolated Schema Migrations** | 0 interleaved versions in `migrateSchema` | Fork migrations execute in `migrateForkSchema` with idempotent guards. |
-| **C5** | **Decoupled Frontend Assets** | No monolithic script/style bloat | Custom UI logic and styling isolated in `fork_overlay.js` and `fork_overlay.css`. |
-| **C6** | **Pluggable Command/Route Registry** | Single delegate entry point | Subcommands and custom HTTP endpoints registered via delegate hooks. |
-| **C7** | **Non-Invasive Config Extension** | Clean separation of fork config | Fork configuration options grouped cleanly or parsed via overlay helpers. |
-| **C8** | **Hermetic Test Isolation** | Zero developer profile leakage | Tests pass on Linux, macOS, and Windows with `SetTestUserHome`. |
-| **C9** | **Zero Firewall Intrusiveness** | 100% loopback binding | All test listeners and mock servers bind explicitly to `127.0.0.1`. |
-| **C10**| **Documented Fork Delta** | 100% features documented | Every added capability described in `docs/FORK_FEATURES.md`. |
-| **C11**| **Automated Verification Gate** | Clean pass in $< 35\text{s}$ | `./app.sh --smoke` passes cleanly without timeouts or flakiness. |
+Record the branch heads and the merge base before drawing conclusions. Refresh the upstream reference when appropriate. For a read-only review, compare the local reference with `git ls-remote upstream refs/heads/main` and disclose any mismatch.
 
----
-
-## 4. Upstream Alignment & Merging Protocol
-
-To synchronize this repository with `upstream/main`, follow this standard procedure:
-
-```bash
-# 1. Fetch latest upstream changes
-git fetch upstream main
-
-# 2. Inspect incoming changes against the merge base
-git log --oneline --graph HEAD...upstream/main
-
-# 3. Check which files overlap between upstream and fork changes
-comm -12 <(git diff --name-only $(git merge-base HEAD upstream/main)..upstream/main | sort) \
-         <(git diff --name-only $(git merge-base HEAD upstream/main)..HEAD | sort)
-
-# 4. Perform the merge
-git merge upstream/main
-
-# 5. Resolve conflicts respecting the Function Placement Invariant
-#    - If a conflict occurs within an existing upstream function, resolve it directly in the upstream file.
-#    - NEVER delete or move an upstream function into an overlay file during conflict resolution.
-#    - If an upstream file conflicted on brand-new fork functions, move ONLY those new functions into an overlay file.
-
-# 6. Verify immediately with the smoke suite
-./app.sh --smoke
-
-# 7. Commit with clear standard message
-git commit -m "chore(upstream): merge upstream/main into fork-overlay"
+```sh
+git status --short
+git rev-parse HEAD upstream/main
+git merge-base HEAD upstream/main
+git log --oneline HEAD..upstream/main
+git diff --stat upstream/main...HEAD
+git diff --stat HEAD...upstream/main
+git diff --name-status upstream/main HEAD
 ```
 
----
+The first three-dot diff shows fork changes since the common ancestor. The reverse shows incoming upstream changes. The two-tip diff shows the differences that remain today. Inspect staged and unstaged work separately. Include untracked tests in the review.
 
-## 5. Directory & File Naming Conventions
+For each overlap, read the upstream implementation, callers and tests alongside the fork. Record what can be removed, what must survive and how to verify it in [FORK_FEATURES.md](FORK_FEATURES.md). Separate incoming upstream changes from downstream cleanup so a regression can be traced to one decision. Update setup guides, environment examples, image defaults and tests together when a workflow changes.
 
-To instantly distinguish upstream code from fork extensions:
-- **`internal/account/`**: Multi-account domain models, account detection, and storage.
-- **`*_overlay.go`**: Extensions to upstream packages that provide hook registration, new types, or new facade wrappers.
-  - **Strict Constraint**: Must contain **ONLY new functions and types**. Never move an existing upstream function here.
-- **`*_overlay_test.go`**: Unit tests verifying the overlay hook points without mocking upstream internals.
-- **`internal/web/static/fork_overlay.js`**: Frontend JavaScript enhancements (DOM observers, account pickers, freshness banners).
-- **`internal/web/static/fork_overlay.css`**: Frontend CSS rules for fork UI elements.
-- **`docs/FORK_*.md`**: Fork architectural documentation and feature specifications.
+## Verification for implementation changes
+
+Follow [CLAUDE.md](../CLAUDE.md) for the repository workflow. A static review should report which checks remain unverified.
+
+- Use `./app.sh --smoke` for a quick check, `./app.sh --test` for Go coverage and race checks, and `./app.sh --integration` for integration changes. Use `./app.sh --test-frontend` for dashboard changes.
+- Use `internal/testutil/testhome.SetTestHome` for individual tests and `SandboxHome` in package setup where discovery runs automatically. Redirect credential overrides to temporary directories. Use synthetic fixtures, loopback listeners and explicit child cleanup.
+- Keep live CLI, network and keyring checks opt-in. The image workflow covers `scripts/test-entrypoint-dispatch.sh` and `scripts/test-with-user-env-image.sh`. Successful image checks alone cannot establish that two authenticated accounts remain independent.
+- For performance changes, compare time to visible quotas and request counts with integrations enabled, disabled and slow. Check the provider page separately from Home. Record measurements only when collected.

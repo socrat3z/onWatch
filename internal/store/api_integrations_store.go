@@ -213,6 +213,33 @@ func (s *Store) QueryAPIIntegrationUsageSummary() ([]APIIntegrationUsageSummaryR
 	return summary, rows.Err()
 }
 
+// QueryAPIIntegrationRequestCounts returns the number of requests per
+// integration. The Home card shows nothing else, and this is answered from the
+// integration index without reading the event rows.
+func (s *Store) QueryAPIIntegrationRequestCounts() (map[string]int, error) {
+	rows, err := s.db.Query(`
+		SELECT integration_name, COUNT(*)
+		FROM api_integration_usage_events
+		GROUP BY integration_name
+		LIMIT ?
+	`, apiIntegrationUsageSummaryLimit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query API integration request counts: %w", err)
+	}
+	defer rows.Close()
+
+	counts := map[string]int{}
+	for rows.Next() {
+		var name string
+		var count int
+		if err := rows.Scan(&name, &count); err != nil {
+			return nil, fmt.Errorf("failed to scan API integration request count: %w", err)
+		}
+		counts[name] = count
+	}
+	return counts, rows.Err()
+}
+
 // QueryAPIIntegrationUsageBuckets groups usage into time buckets over a range.
 func (s *Store) QueryAPIIntegrationUsageBuckets(start, end time.Time, bucketSize time.Duration) ([]APIIntegrationUsageBucketRow, error) {
 	if bucketSize <= 0 {

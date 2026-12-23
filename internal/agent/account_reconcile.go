@@ -31,7 +31,8 @@ func accountRootUnavailable(root string) bool {
 // for missing credentials - permanently visible with no way to remove it.
 //
 // The legacy "default" row is never directory-backed (it holds pre-discovery
-// history, see docs/WITH_USER_ENV.md), so it is deliberately exempt.
+// history, see docs/WITH_USER_ENV.md), so it is exempt while it has data. An
+// empty one is retired once a real login exists.
 //
 // Callers must hold the manager mutex: running is mutated in place.
 func reconcileAccountRemovals(s *store.Store, provider string, present map[string]bool, running map[string]*accountSession, logger *slog.Logger) {
@@ -47,7 +48,15 @@ func reconcileAccountRemovals(s *store.Store, provider string, present map[strin
 		return
 	}
 	for _, acc := range accounts {
-		if present[acc.Name] || acc.Name == store.DefaultProviderAccountName {
+		if present[acc.Name] {
+			continue
+		}
+		if acc.Name == store.DefaultProviderAccountName {
+			if provider == "antigravity" && len(present) > 0 {
+				if err := s.RetireEmptyAntigravityPlaceholder(acc.ID); err != nil {
+					logger.Warn("retire empty default account", "provider", provider, "error", err)
+				}
+			}
 			continue
 		}
 		if err := s.MarkProviderAccountDeletedByID(acc.ID); err != nil {

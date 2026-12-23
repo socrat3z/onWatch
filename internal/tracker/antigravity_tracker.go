@@ -227,16 +227,44 @@ func (t *AntigravityTracker) processModel(model api.AntigravityModelQuota, captu
 
 // UsageSummary returns computed stats for a specific Antigravity model.
 func (t *AntigravityTracker) UsageSummary(modelID string) (*AntigravitySummary, error) {
-	activeCycle, err := t.store.QueryActiveAntigravityCycle(modelID, t.accountID)
+	return t.UsageSummaryForAccount(t.accountID, modelID)
+}
+
+// UsageSummaryForAccount is UsageSummary for an explicit account. The dashboard
+// holds one tracker for every account, so it names the account per call.
+func (t *AntigravityTracker) UsageSummaryForAccount(accountID int64, modelID string) (*AntigravitySummary, error) {
+	activeCycle, err := t.store.QueryActiveAntigravityCycle(modelID, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query active cycle: %w", err)
 	}
 
-	history, err := t.store.QueryAntigravityCycleHistoryForAccount(t.accountID, modelID)
+	history, err := t.store.QueryAntigravityCycleHistoryForAccount(accountID, modelID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query cycle history: %w", err)
 	}
 
+	var latest *api.AntigravitySnapshot
+	if activeCycle != nil {
+		latest, err = t.store.QueryLatestAntigravity(accountID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query latest: %w", err)
+		}
+	}
+	return summarizeAntigravity(modelID, activeCycle, history, latest), nil
+}
+
+// CurrentSummary is UsageSummaryForAccount for callers that already hold the
+// latest snapshot and only need the current rate and projection. It skips the
+// cycle history scan, so its completed-cycle fields stay zero.
+func (t *AntigravityTracker) CurrentSummary(accountID int64, modelID string, latest *api.AntigravitySnapshot) (*AntigravitySummary, error) {
+	activeCycle, err := t.store.QueryActiveAntigravityCycle(modelID, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query active cycle: %w", err)
+	}
+	return summarizeAntigravity(modelID, activeCycle, nil, latest), nil
+}
+
+func summarizeAntigravity(modelID string, activeCycle *store.AntigravityResetCycle, history []*store.AntigravityResetCycle, latest *api.AntigravitySnapshot) *AntigravitySummary {
 	summary := &AntigravitySummary{
 		ModelID:         modelID,
 		CompletedCycles: len(history),
@@ -271,12 +299,7 @@ func (t *AntigravityTracker) UsageSummary(modelID string) (*AntigravitySummary, 
 			}
 		}
 
-		// Get latest snapshot for current values
-		latest, err := t.store.QueryLatestAntigravity(t.accountID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to query latest: %w", err)
-		}
-
+		// Current values come from the latest snapshot.
 		if latest != nil {
 			for _, m := range latest.Models {
 				if m.ModelID == modelID {
@@ -314,5 +337,5 @@ func (t *AntigravityTracker) UsageSummary(modelID string) (*AntigravitySummary, 
 		}
 	}
 
-	return summary, nil
+	return summary
 }

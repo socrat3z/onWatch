@@ -208,6 +208,8 @@
     sessionsRequestSeq: 0,
     overviewRequestSeq: 0,
     apiIntegrationsCurrent: null,
+    homeIntegrations: null,
+    // request counts for the Home integrations card
     apiIntegrationsHistory: null,
     apiIntegrationsHealth: null,
     apiIntegrationsVisibility: { dashboard: true },
@@ -4883,6 +4885,40 @@
       countdownEl.textContent = secs > 0 ? formatDuration(secs) : "--:--";
     }
   }
+  var _homeCurrentPrefetch = null;
+  function prefetchHomeCurrent() {
+    if (getCurrentProvider() !== "both") return;
+    _homeCurrentPrefetch = authFetch(`${API_BASE}/api/current?${providerParam()}`);
+    _homeCurrentPrefetch.catch(() => {
+    });
+  }
+  async function fetchHomeIntegrations() {
+    if (!getBothViewProviders().includes("api-integrations")) return;
+    if (State.apiIntegrationsVisibility?.dashboard === false) return;
+    try {
+      const res = await authFetch(`${API_BASE}/api/api-integrations/current?view=counts`);
+      if (!res.ok) return;
+      const current = await res.json();
+      const unchanged = JSON.stringify(State.homeIntegrations?.current) === JSON.stringify(current);
+      State.homeIntegrations = { current };
+      if (unchanged || !State.allProvidersCurrent) return;
+      State.allProvidersCurrent.apiIntegrations = State.homeIntegrations;
+      renderAllProvidersView();
+    } catch (e) {
+    }
+  }
+  function showHomeLoadError() {
+    const container = document.getElementById("all-providers-container");
+    if (!container || State.allProvidersCurrent) return;
+    container.innerHTML = `<div role="alert">
+    <p class="insight-text">Could not load provider data. onWatch may be restarting or unreachable.</p>
+    <button type="button" class="header-btn" id="home-retry">Retry</button>
+  </div>`;
+    container.querySelector("#home-retry").addEventListener("click", () => {
+      container.innerHTML = '<p class="insight-text" role="status">Loading provider cards...</p>';
+      fetchCurrent();
+    });
+  }
   async function fetchCurrent() {
     const requestProvider = getCurrentProvider();
     const requestAccount = requestAccountFor(requestProvider);
@@ -4915,33 +4951,19 @@
         });
         return;
       }
-      const res = await authFetch(`${API_BASE}/api/current?${providerParam()}`);
+      const prefetched = requestProvider === "both" ? _homeCurrentPrefetch : null;
+      _homeCurrentPrefetch = null;
+      if (requestProvider === "both") fetchHomeIntegrations();
+      const res = await (prefetched || authFetch(`${API_BASE}/api/current?${providerParam()}`));
       if (!res.ok) throw new Error("Failed to fetch");
       const data = await res.json();
-      let apiIntegrationsCurrentData = null;
-      let apiIntegrationsHealthData = null;
-      if (requestProvider === "both" && State.apiIntegrationsVisibility?.dashboard !== false) {
-        try {
-          const [apiIntegrationsCurrentRes, apiIntegrationsHealthRes] = await Promise.all([
-            authFetch(`${API_BASE}/api/api-integrations/current`),
-            authFetch(`${API_BASE}/api/api-integrations/health`)
-          ]);
-          if (apiIntegrationsCurrentRes.ok) apiIntegrationsCurrentData = await apiIntegrationsCurrentRes.json();
-          if (apiIntegrationsHealthRes.ok) apiIntegrationsHealthData = await apiIntegrationsHealthRes.json();
-        } catch (e) {
-        }
-      }
       requestAnimationFrame(() => {
         if (State.currentRequestSeq !== requestSeq) return;
         if (getCurrentProvider() !== requestProvider) return;
         if (requestAccountChanged(requestProvider, requestAccount)) return;
         const provider = requestProvider;
         if (provider === "both") {
-          if (apiIntegrationsCurrentData || apiIntegrationsHealthData) {
-            data.apiIntegrations = { current: apiIntegrationsCurrentData || {}, health: apiIntegrationsHealthData || null };
-            State.apiIntegrationsCurrent = apiIntegrationsCurrentData || {};
-            State.apiIntegrationsHealth = apiIntegrationsHealthData || null;
-          }
+          if (State.homeIntegrations) data.apiIntegrations = State.homeIntegrations;
           State.allProvidersCurrent = data;
           renderAllProvidersView();
         } else if (provider === "copilot") {
@@ -5119,6 +5141,7 @@
       if (State.currentRequestSeq !== requestSeq) return;
       const statusDot = document.getElementById("status-dot");
       if (statusDot) statusDot.classList.add("stale");
+      if (requestProvider === "both") showHomeLoadError();
     }
   }
   async function fetchCodexUsage(options = {}) {
@@ -6166,10 +6189,11 @@
   function requestAccountFor(provider) {
     if (provider === "codex") return State.codexAccount;
     if (provider === "anthropic") return State.anthropicAccount;
+    if (provider === "antigravity") return State.providerAccount.antigravity;
     return null;
   }
   function requestAccountChanged(provider, account) {
-    if (provider !== "codex" && provider !== "anthropic") return false;
+    if (provider !== "codex" && provider !== "anthropic" && provider !== "antigravity") return false;
     return requestAccountFor(provider) !== account;
   }
   function chartAccountKey(provider) {
@@ -6177,6 +6201,7 @@
     if (provider === "anthropic") return State.anthropicAccount == null ? null : State.anthropicAccount;
     if (provider === "minimax") return State.minimaxAccount == null ? null : State.minimaxAccount;
     if (provider === "alibaba") return State.alibabaAccount == null ? null : State.alibabaAccount;
+    if (provider === "antigravity") return State.providerAccount.antigravity ?? null;
     return null;
   }
   function chartAccountLabel(provider) {
@@ -6187,6 +6212,10 @@
     if (provider === "anthropic") {
       const login = (State.anthropicAccounts || []).find((a) => String(a.accountId) === String(account));
       return login && login.label || `Account ${account}`;
+    }
+    if (provider === "antigravity") {
+      const login = (State.providerAccounts.antigravity || []).find((a) => String(a.id) === String(account));
+      return login && (login.alias || login.name) || `Account ${account}`;
     }
     const list = provider === "codex" ? State.codexProfiles || [] : provider === "minimax" ? State.minimaxAccounts || [] : provider === "alibaba" ? State.alibabaAccounts || [] : [];
     const match = list.find((item) => String(item.id) === String(account));
@@ -7002,6 +7031,24 @@
     }
     return true;
   }
+  function normalizeZenmuxQuota(quota) {
+    const known = typeof quota.utilization === "number" && Number.isFinite(quota.utilization);
+    if (known) {
+      return {
+        ...quota,
+        cardPercent: quota.cardPercent ?? quota.utilization,
+        used: quota.used ?? void 0,
+        total: quota.limit ?? void 0,
+        status: getQuotaStatus(quota.utilization)
+      };
+    }
+    const hasLimit = quota.name === "monthly" && typeof quota.limit === "number" && Number.isFinite(quota.limit);
+    return {
+      ...quota,
+      utilizationUnknown: true,
+      formattedValue: hasLimit ? `Limit ${formatNumber(quota.limit)} flows` : "Unavailable"
+    };
+  }
   function normalizeBothQuotas(provider, payload) {
     if (!payload) return [];
     const hasSnapshot = payload.snapshotAvailable !== false;
@@ -7150,7 +7197,7 @@
       });
     }
     if (!Array.isArray(payload.quotas)) return [];
-    if (provider === "zenmux") return payload.quotas;
+    if (provider === "zenmux") return payload.quotas.map(normalizeZenmuxQuota);
     const rawQuotas = provider === "codex" ? filterCodexQuotasForPlan(payload.quotas, payload.planType || State.codexPlanType) : sortQuotaEntriesForProvider(payload.quotas, provider);
     const normalized = rawQuotas.map((quota) => {
       const percent = quota.cardPercent != null ? quota.cardPercent : quota.usagePercent != null ? quota.usagePercent : quota.utilization != null ? quota.utilization : quota.percent ?? 0;
@@ -7235,7 +7282,6 @@
           cardKey: sanitizeProviderCardKey("api-integrations-summary"),
           title: "API Integrations",
           summary,
-          health: payload2.health || null,
           summaryOnly: true
         });
         return;
@@ -7896,14 +7942,14 @@
       }
       const percent = Math.max(0, Math.min(100, Number(quota.cardPercent ?? 0)));
       const hasCounts = Number.isFinite(Number(quota.used)) && Number.isFinite(Number(quota.total)) && Number(quota.total) > 0;
-      const value = quota.formattedValue ? quota.formattedValue : hasCounts ? quota.cardLabel === "Remaining" ? `${formatNumber(Math.max(0, Number(quota.total) - Number(quota.used)))} / ${formatNumber(Number(quota.total))}` : `${formatNumber(Number(quota.used))} / ${formatNumber(Number(quota.total))}` : `${percent.toFixed(1)}%`;
+      const value = quota.formattedValue ? quota.formattedValue : hasCounts ? quota.cardLabel === "Remaining" ? `${formatNumber(Math.max(0, Number(quota.total) - Number(quota.used)))} / ${formatNumber(Number(quota.total))}` : `${formatNumber(Number(quota.used))} / ${formatNumber(Number(quota.total))}` : quota.utilizationUnknown ? "Unavailable" : `${percent.toFixed(1)}%`;
       return `<div class="homepage-harness-metric" data-status="${escapeHTML(status)}">
       <div class="homepage-harness-metric-top">
         <span class="homepage-harness-label">${escapeHTML(label)}</span>
         ${homepageResetChipHTML(quota)}
         <strong class="homepage-harness-value">${escapeHTML(value)}</strong>
       </div>
-      <div class="homepage-harness-track"><span style="width:${percent.toFixed(1)}%" data-status="${escapeHTML(status)}"></span></div>
+      ${quota.utilizationUnknown ? "" : `<div class="homepage-harness-track"><span style="width:${percent.toFixed(1)}%" data-status="${escapeHTML(status)}"></span></div>`}
     </div>`;
     }).join("");
   }
@@ -12983,6 +13029,7 @@
       await initSettingsPage();
       return;
     }
+    prefetchHomeCurrent();
     try {
       const d = await getSettingsData();
       if (d) {
@@ -13052,7 +13099,7 @@
         fetchHistory("6h")
       ]);
       const activeProvider = getCurrentProvider();
-      const eagerHistoryProviders = /* @__PURE__ */ new Set(["antigravity", "minimax", "gemini", "cursor"]);
+      const eagerHistoryProviders = /* @__PURE__ */ new Set(["minimax", "gemini", "cursor"]);
       if (eagerHistoryProviders.has(activeProvider)) {
         if (shouldShowCyclesTable(activeProvider)) {
           _lazyLoaded.add(".cycles-section");
@@ -13271,6 +13318,7 @@
     authFetch,
     bothProviderNames,
     escapeHTML,
+    fetchCurrent,
     formatClockTime,
     getCurrentProvider,
     isProviderTelemetryEnabled,

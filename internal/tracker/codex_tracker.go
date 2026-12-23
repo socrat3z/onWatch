@@ -226,6 +226,31 @@ func (t *CodexTracker) UsageSummary(accountID int64, quotaName string) (*CodexSu
 		return nil, fmt.Errorf("failed to query cycle history: %w", err)
 	}
 
+	var latest *api.CodexSnapshot
+	if activeCycle != nil {
+		latest, err = t.store.QueryLatestCodex(accountID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query latest: %w", err)
+		}
+	}
+	return summarizeCodex(quotaName, activeCycle, history, latest), nil
+}
+
+// CurrentSummary is UsageSummary for callers that already hold the latest
+// snapshot and only need the current rate and projection. It skips the cycle
+// history scan, so its completed-cycle fields stay zero.
+func (t *CodexTracker) CurrentSummary(accountID int64, quotaName string, latest *api.CodexSnapshot) (*CodexSummary, error) {
+	if accountID == 0 {
+		accountID = DefaultCodexAccountID
+	}
+	activeCycle, err := t.store.QueryActiveCodexCycle(accountID, quotaName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query active cycle: %w", err)
+	}
+	return summarizeCodex(quotaName, activeCycle, nil, latest), nil
+}
+
+func summarizeCodex(quotaName string, activeCycle *store.CodexResetCycle, history []*store.CodexResetCycle, latest *api.CodexSnapshot) *CodexSummary {
 	summary := &CodexSummary{QuotaName: quotaName, CompletedCycles: len(history)}
 
 	if len(history) > 0 {
@@ -251,10 +276,6 @@ func (t *CodexTracker) UsageSummary(accountID int64, quotaName string) (*CodexSu
 			summary.TimeUntilReset = time.Until(*activeCycle.ResetsAt)
 		}
 
-		latest, err := t.store.QueryLatestCodex(accountID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to query latest: %w", err)
-		}
 		if latest != nil {
 			for _, q := range latest.Quotas {
 				if q.Name == quotaName {
@@ -284,5 +305,5 @@ func (t *CodexTracker) UsageSummary(accountID int64, quotaName string) (*CodexSu
 		}
 	}
 
-	return summary, nil
+	return summary
 }

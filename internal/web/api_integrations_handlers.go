@@ -39,8 +39,30 @@ type apiIntegrationCurrentProviderBreakdown struct {
 }
 
 // APIIntegrationsCurrent returns grouped current API integration usage totals.
+// With view=counts it returns only the request count per integration, which is
+// all the Home card shows.
 func (h *Handler) APIIntegrationsCurrent(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "counts" {
+		h.apiIntegrationsCounts(w)
+		return
+	}
 	respondJSON(w, http.StatusOK, h.buildAPIIntegrationsCurrent())
+}
+
+func (h *Handler) apiIntegrationsCounts(w http.ResponseWriter) {
+	response := map[string]interface{}{}
+	if h.store != nil {
+		counts, err := h.store.QueryAPIIntegrationRequestCounts()
+		if err != nil {
+			h.logger.Error("failed to query API integration counts", "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to query API integrations")
+			return
+		}
+		for name, count := range counts {
+			response[name] = map[string]interface{}{"integration": name, "requestCount": count}
+		}
+	}
+	respondJSON(w, http.StatusOK, response)
 }
 
 func (h *Handler) buildAPIIntegrationsCurrent() map[string]interface{} {

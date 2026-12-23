@@ -693,16 +693,6 @@ func (s *Store) QueryAntigravityCycleOverview(groupBy string, limit int, account
 
 	rows := make([]CycleOverviewRow, 0, len(cycleByStartTime))
 	for _, row := range cycleByStartTime {
-		referenceTime := row.CycleStart
-		if row.CycleEnd != nil {
-			referenceTime = *row.CycleEnd
-		}
-
-		crossQuotas, err := s.getAntigravityGroupedCrossQuotasAt(referenceTime, accountID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to build grouped cross quotas: %w", err)
-		}
-		row.CrossQuotas = crossQuotas
 		rows = append(rows, row)
 	}
 
@@ -718,6 +708,19 @@ func (s *Store) QueryAntigravityCycleOverview(groupBy string, limit int, account
 
 	if limit > 0 && len(rows) > limit {
 		rows = rows[:limit]
+	}
+
+	// Looked up after the limit: each row costs its own snapshot queries.
+	for i := range rows {
+		referenceTime := rows[i].CycleStart
+		if rows[i].CycleEnd != nil {
+			referenceTime = *rows[i].CycleEnd
+		}
+		crossQuotas, err := s.getAntigravityGroupedCrossQuotasAt(referenceTime, accountID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to build grouped cross quotas: %w", err)
+		}
+		rows[i].CrossQuotas = crossQuotas
 	}
 
 	return rows, nil

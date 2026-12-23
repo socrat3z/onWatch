@@ -697,20 +697,16 @@ type menubarAccountUsage struct {
 	HasData bool
 }
 
-func (h *Handler) codexUsageAccounts() []map[string]interface{} {
-	usages, _ := h.codexUsageAccountsOK()
-	accounts := make([]map[string]interface{}, 0, len(usages))
-	for _, usage := range usages {
-		accounts = append(accounts, usage.Usage)
-	}
-	return accounts
+func (h *Handler) codexUsageAccounts(visibility map[string]interface{}) []map[string]interface{} {
+	usages, _ := h.codexUsageAccountsOK(visibility)
+	return usagePayloads(usages)
 }
 
 // codexUsageAccountsOK is codexUsageAccounts with an explicit enumeration
 // outcome and the read outcome of each account's builder. enumerated is false
 // only when the account list itself could not be read; callers that cache
 // per-account data must then keep their known accounts and prune nothing.
-func (h *Handler) codexUsageAccountsOK() (accounts []menubarAccountUsage, enumerated bool) {
+func (h *Handler) codexUsageAccountsOK(visibility map[string]interface{}) (accounts []menubarAccountUsage, enumerated bool) {
 	if h.store == nil {
 		return nil, true
 	}
@@ -729,6 +725,9 @@ func (h *Handler) codexUsageAccountsOK() (accounts []menubarAccountUsage, enumer
 
 	accounts = make([]menubarAccountUsage, 0, len(rows))
 	for _, acc := range rows {
+		if visibility != nil && !codexAccountTelemetryEnabled(visibility, acc.ID) {
+			continue
+		}
 		usage, readOK, hasData := h.buildCodexCurrentOK(acc.ID)
 		usage["accountId"] = acc.ID
 		usage["accountName"] = store.ProviderAccountAlias(acc)
@@ -806,7 +805,7 @@ func (h *Handler) CodexUsage(w http.ResponseWriter, r *http.Request) {
 	all := strings.EqualFold(r.URL.Query().Get("all"), "true")
 	if all {
 		respondJSON(w, http.StatusOK, map[string]interface{}{
-			"accounts": h.codexUsageAccounts(),
+			"accounts": h.codexUsageAccounts(nil),
 		})
 		return
 	}
@@ -820,7 +819,7 @@ func (h *Handler) CodexUsage(w http.ResponseWriter, r *http.Request) {
 // CodexAccountsUsage returns Codex usage across all configured accounts.
 func (h *Handler) CodexAccountsUsage(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]interface{}{
-		"accounts": h.codexUsageAccounts(),
+		"accounts": h.codexUsageAccounts(nil),
 	})
 }
 
@@ -3172,8 +3171,6 @@ func (h *Handler) currentBoth(w http.ResponseWriter, r *http.Request) {
 	if h.config.HasProvider("zai") && providerTelemetryEnabled(visibility, "zai") {
 		response["zai"] = h.buildZaiCurrent()
 	}
-	// The multi-account providers all go through attachAccountScopedCurrent
-	// so the homepage sees one payload shape, whichever provider it came from.
 	if h.config.HasProvider("anthropic") && providerTelemetryEnabled(visibility, "anthropic") {
 		response["anthropic"] = h.buildAnthropicCurrent()
 	}
@@ -3181,16 +3178,23 @@ func (h *Handler) currentBoth(w http.ResponseWriter, r *http.Request) {
 		response["copilot"] = h.buildCopilotCurrent()
 	}
 	if h.config.HasProvider("codex") && providerTelemetryEnabled(visibility, "codex") {
-		h.attachAccountScopedCurrent(response, visibility, "codex", h.buildCodexCurrent,
-			func() int64 { return DefaultCodexAccountID })
+		accounts, ok := h.codexUsageAccountsOK(visibility)
+		if !ok || accounts == nil {
+			response["codex"] = h.buildCodexCurrent(DefaultCodexAccountID)
+		} else {
+			attachCurrentUsages(response, "codex", usagePayloads(accounts))
+		}
 	}
 	if h.config.HasProvider("antigravity") && providerTelemetryEnabled(visibility, "antigravity") {
-		h.attachAccountScopedCurrent(response, visibility, "antigravity", h.buildAntigravityCurrent,
-			func() int64 { return h.defaultProviderAccountID("antigravity") })
+		h.attachAntigravityCurrent(response, visibility, h.buildAntigravityCurrent)
 	}
 	if h.config.HasProvider("minimax") && providerTelemetryEnabled(visibility, "minimax") {
-		h.attachAccountScopedCurrent(response, visibility, "minimax", h.buildMiniMaxCurrent,
-			h.defaultMiniMaxAccountID)
+		accounts, ok := h.minimaxUsageAccountsOK(visibility)
+		if !ok || accounts == nil {
+			response["minimax"] = h.buildMiniMaxCurrent(h.defaultMiniMaxAccountID())
+		} else {
+			attachCurrentUsages(response, "minimax", usagePayloads(accounts))
+		}
 	}
 	if h.config.HasProvider("openrouter") && providerTelemetryEnabled(visibility, "openrouter") {
 		response["openrouter"] = h.buildOpenRouterCurrent()
@@ -3808,20 +3812,14 @@ func (h *Handler) historyBoth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.config.HasProvider("codex") && providerTelemetryEnabled(visibility, "codex") && h.store != nil {
-		codexAccountUsages, enumerated := h.codexUsageAccountsOK()
+		codexAccountUsages, enumerated := h.codexUsageAccountsOK(visibility)
 		if !enumerated {
 			historyErrors["codex"] = "failed to list accounts"
 		}
-		codexAccounts := make([]map[string]interface{}, 0, len(codexAccountUsages))
+		codexHistories := make([]map[string]interface{}, 0, len(codexAccountUsages))
 		for _, usage := range codexAccountUsages {
-			codexAccounts = append(codexAccounts, usage.Usage)
-		}
-		codexHistories := make([]map[string]interface{}, 0, len(codexAccounts))
-		for _, acc := range codexAccounts {
+			acc := usage.Usage
 			accountID := codexUsageAccountID(acc)
-			if !codexAccountTelemetryEnabled(visibility, accountID) {
-				continue
-			}
 			snapshots, err := h.store.QueryCodexRangeSampled(accountID, start, now)
 			if err != nil {
 				historyErrors[fmt.Sprintf("codex:%d", accountID)] = "history read failed"
@@ -3885,20 +3883,14 @@ func (h *Handler) historyBoth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.config.HasProvider("minimax") && providerTelemetryEnabled(visibility, "minimax") && h.store != nil {
-		minimaxAccountUsages, enumerated := h.minimaxUsageAccountsOK()
+		minimaxAccountUsages, enumerated := h.minimaxUsageAccountsOK(visibility)
 		if !enumerated {
 			historyErrors["minimax"] = "failed to list accounts"
 		}
-		minimaxAccounts := make([]map[string]interface{}, 0, len(minimaxAccountUsages))
+		minimaxHistories := make([]map[string]interface{}, 0, len(minimaxAccountUsages))
 		for _, usage := range minimaxAccountUsages {
-			minimaxAccounts = append(minimaxAccounts, usage.Usage)
-		}
-		minimaxHistories := make([]map[string]interface{}, 0, len(minimaxAccounts))
-		for _, acc := range minimaxAccounts {
+			acc := usage.Usage
 			accountID := minimaxUsageAccountID(acc)
-			if !minimaxAccountTelemetryEnabled(visibility, accountID) {
-				continue
-			}
 			snapshots, err := h.store.QueryMiniMaxRangeSampled(start, now, accountID)
 			if err != nil {
 				historyErrors[fmt.Sprintf("minimax:%d", accountID)] = "history read failed"
@@ -5402,16 +5394,25 @@ func (h *Handler) summarySynthetic(w http.ResponseWriter, r *http.Request) {
 
 // summaryAntigravity returns Antigravity usage summary.
 func (h *Handler) summaryAntigravity(w http.ResponseWriter, r *http.Request) {
-	respondJSON(w, http.StatusOK, h.buildAntigravitySummaryMap())
+	accountID, err := h.parseProviderAccountID(r, "antigravity")
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, h.buildAntigravitySummaryMapForAccount(accountID))
 }
 
 func (h *Handler) buildAntigravitySummaryMap() map[string]interface{} {
+	return h.buildAntigravitySummaryMapForAccount(h.defaultProviderAccountID("antigravity"))
+}
+
+func (h *Handler) buildAntigravitySummaryMapForAccount(accountID int64) map[string]interface{} {
 	response := map[string]interface{}{}
 	if h.store == nil {
 		return response
 	}
 
-	latest, err := h.store.QueryLatestAntigravity(h.defaultProviderAccountID("antigravity"))
+	latest, err := h.store.QueryLatestAntigravity(accountID)
 	if err != nil {
 		h.logger.Error("failed to query latest Antigravity snapshot", "error", err)
 		return response
@@ -5455,7 +5456,7 @@ func (h *Handler) buildAntigravitySummaryMap() map[string]interface{} {
 			var trackingSince *time.Time
 
 			for _, modelID := range group.ModelIDs {
-				summary, err := h.antigravityTracker.UsageSummary(modelID)
+				summary, err := h.antigravityTracker.UsageSummaryForAccount(accountID, modelID)
 				if err != nil || summary == nil {
 					continue
 				}
@@ -6166,13 +6167,10 @@ func (h *Handler) insightsBoth(w http.ResponseWriter, r *http.Request, rangeDur 
 		response["copilot"] = h.buildCopilotInsights(hidden, rangeDur)
 	}
 	if h.config.HasProvider("codex") && providerTelemetryEnabled(visibility, "codex") {
-		codexAccounts := h.codexUsageAccounts()
+		codexAccounts := h.codexUsageAccounts(visibility)
 		codexInsights := make([]map[string]interface{}, 0, len(codexAccounts))
 		for _, acc := range codexAccounts {
 			accountID := codexUsageAccountID(acc)
-			if !codexAccountTelemetryEnabled(visibility, accountID) {
-				continue
-			}
 			ins := h.buildCodexInsights(accountID, hidden, rangeDur)
 			partial = partial || ins.partial
 			codexInsights = append(codexInsights, map[string]interface{}{
@@ -6193,13 +6191,10 @@ func (h *Handler) insightsBoth(w http.ResponseWriter, r *http.Request, rangeDur 
 		response["antigravity"] = h.buildAntigravityInsights(hidden, rangeDur)
 	}
 	if h.config.HasProvider("minimax") && providerTelemetryEnabled(visibility, "minimax") {
-		minimaxAccounts := h.minimaxUsageAccounts()
+		minimaxAccounts := h.minimaxUsageAccounts(visibility)
 		minimaxInsights := make([]map[string]interface{}, 0, len(minimaxAccounts))
 		for _, acc := range minimaxAccounts {
 			accountID := minimaxUsageAccountID(acc)
-			if !minimaxAccountTelemetryEnabled(visibility, accountID) {
-				continue
-			}
 			ins := h.buildMiniMaxInsights(accountID, hidden, rangeDur)
 			partial = partial || ins.partial
 			minimaxInsights = append(minimaxInsights, map[string]interface{}{
@@ -10128,7 +10123,7 @@ func (h *Handler) buildCodexCurrentOK(accountID int64) (response map[string]inte
 			}
 		}
 		if h.codexTracker != nil {
-			if summary, err := h.codexTracker.UsageSummary(accountID, q.Name); err == nil && summary != nil {
+			if summary, err := h.codexTracker.CurrentSummary(accountID, q.Name, latest); err == nil && summary != nil {
 				qMap["currentRate"] = summary.CurrentRate
 				qMap["projectedUtil"] = summary.ProjectedUtil
 			}
@@ -10356,7 +10351,7 @@ func (h *Handler) buildAntigravityCurrentOK(accountID int64) (response map[strin
 	// The agy CLI source reports bucket rows (weekly + 5h per group); render them
 	// directly rather than collapsing into the IDE's logical model groups.
 	if latest.Source == api.AntigravitySourceCLI {
-		quotas := h.buildAntigravityCLIQuotas(latest.Models, age, capturedAt, stale)
+		quotas := h.buildAntigravityCLIQuotas(latest, age, capturedAt, stale)
 		response["quotas"] = quotas
 		response["pools"] = quotas
 		if lowest := lowestAntigravityPool(quotas); lowest != nil {
@@ -10403,7 +10398,7 @@ func (h *Handler) buildAntigravityCurrentOK(accountID int64) (response map[strin
 			groupRate := 0.0
 			groupProjected := 0.0
 			for _, modelID := range g.ModelIDs {
-				if summary, err := h.antigravityTracker.UsageSummary(modelID); err == nil && summary != nil {
+				if summary, err := h.antigravityTracker.CurrentSummary(accountID, modelID, latest); err == nil && summary != nil {
 					groupRate += summary.CurrentRate
 					groupProjected += summary.ProjectedUsage
 				}
@@ -10426,9 +10421,9 @@ func (h *Handler) buildAntigravityCurrentOK(accountID int64) (response map[strin
 
 // buildAntigravityCLIQuotas renders agy CLI bucket rows (one card per bucket,
 // e.g. Gemini Weekly/5h, Claude+GPT Weekly/5h) in stable display order.
-func (h *Handler) buildAntigravityCLIQuotas(models []api.AntigravityModelQuota, age time.Duration, capturedAt time.Time, stale bool) []map[string]interface{} {
-	ordered := make([]api.AntigravityModelQuota, len(models))
-	copy(ordered, models)
+func (h *Handler) buildAntigravityCLIQuotas(latest *api.AntigravitySnapshot, age time.Duration, capturedAt time.Time, stale bool) []map[string]interface{} {
+	ordered := make([]api.AntigravityModelQuota, len(latest.Models))
+	copy(ordered, latest.Models)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return api.AgyBucketOrder(ordered[i].ModelID) < api.AgyBucketOrder(ordered[j].ModelID)
 	})
@@ -10471,7 +10466,7 @@ func (h *Handler) buildAntigravityCLIQuotas(models []api.AntigravityModelQuota, 
 			qMap["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
 		}
 		if h.antigravityTracker != nil {
-			if summary, err := h.antigravityTracker.UsageSummary(m.ModelID); err == nil && summary != nil {
+			if summary, err := h.antigravityTracker.CurrentSummary(latest.AccountID, m.ModelID, latest); err == nil && summary != nil {
 				qMap["currentRate"] = summary.CurrentRate
 				qMap["projectedUsage"] = summary.ProjectedUsage
 			}
@@ -10509,12 +10504,22 @@ func antigravityUsageStatus(usagePercent float64) string {
 
 // insightsAntigravity returns Antigravity-specific deep analytics.
 func (h *Handler) insightsAntigravity(w http.ResponseWriter, r *http.Request, rangeDur time.Duration) {
+	accountID, err := h.parseProviderAccountID(r, "antigravity")
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	hidden := h.getHiddenInsightKeys()
-	respondInsights(w, h.buildAntigravityInsights(hidden, rangeDur))
+	respondInsights(w, h.buildAntigravityInsightsForAccount(hidden, rangeDur, accountID))
 }
 
-// buildAntigravityInsights builds Antigravity insights focused on burn rates and exhaustion forecast.
+// buildAntigravityInsights builds the default account's insights.
 func (h *Handler) buildAntigravityInsights(hidden map[string]bool, rangeDur time.Duration) insightsResponse {
+	return h.buildAntigravityInsightsForAccount(hidden, rangeDur, h.defaultProviderAccountID("antigravity"))
+}
+
+// buildAntigravityInsightsForAccount builds Antigravity insights focused on burn rates and exhaustion forecast.
+func (h *Handler) buildAntigravityInsightsForAccount(hidden map[string]bool, rangeDur time.Duration, accountID int64) insightsResponse {
 	resp := insightsResponse{Stats: []insightStat{}, Insights: []insightItem{}}
 
 	if h.store == nil {
@@ -10523,14 +10528,14 @@ func (h *Handler) buildAntigravityInsights(hidden map[string]bool, rangeDur time
 
 	now := time.Now().UTC()
 	rangeStart := now.Add(-rangeDur)
-	latest, err := h.store.QueryLatestAntigravity(h.defaultProviderAccountID("antigravity"))
+	latest, err := h.store.QueryLatestAntigravity(accountID)
 	markPartial(&resp.partial, err)
 	if err != nil || latest == nil {
 		return resp
 	}
 
 	groups := api.GroupAntigravityModelsByLogicalQuota(latest.Models)
-	pollCount, firstPoll, lastPoll, err := h.store.QueryAntigravityRangeStats(rangeStart, now)
+	pollCount, firstPoll, lastPoll, err := h.store.QueryAntigravityRangeStats(rangeStart, now, accountID)
 	markPartial(&resp.partial, err)
 	if err != nil {
 		pollCount = 0
@@ -10548,7 +10553,7 @@ func (h *Handler) buildAntigravityInsights(hidden map[string]bool, rangeDur time
 		stats := burnRateStats{}
 
 		for _, modelID := range group.ModelIDs {
-			cycles, err := h.store.QueryAntigravityCycleHistory(modelID, 200)
+			cycles, err := h.store.QueryAntigravityCycleHistoryForAccount(accountID, modelID, 200)
 			if err == nil {
 				var sum float64
 				var count int
@@ -10577,7 +10582,7 @@ func (h *Handler) buildAntigravityInsights(hidden map[string]bool, rangeDur time
 				}
 			}
 
-			if active, err := h.store.QueryActiveAntigravityCycle(modelID); err == nil && active != nil {
+			if active, err := h.store.QueryActiveAntigravityCycle(modelID, accountID); err == nil && active != nil {
 				dur := now.Sub(active.CycleStart)
 				if dur > 0 && active.TotalDelta > 0 {
 					rate := (active.TotalDelta * 100) / dur.Hours()
@@ -10988,22 +10993,17 @@ func (h *Handler) defaultMiniMaxAccountID() int64 {
 	return accounts[0].ID
 }
 
-// minimaxUsageAccounts returns current usage for all active MiniMax accounts.
-// Mirrors codexUsageAccounts() pattern.
-func (h *Handler) minimaxUsageAccounts() []map[string]interface{} {
-	usages, _ := h.minimaxUsageAccountsOK()
-	accounts := make([]map[string]interface{}, 0, len(usages))
-	for _, usage := range usages {
-		accounts = append(accounts, usage.Usage)
-	}
-	return accounts
+// minimaxUsageAccounts returns current usage for visible MiniMax accounts.
+func (h *Handler) minimaxUsageAccounts(visibility map[string]interface{}) []map[string]interface{} {
+	usages, _ := h.minimaxUsageAccountsOK(visibility)
+	return usagePayloads(usages)
 }
 
 // minimaxUsageAccountsOK is minimaxUsageAccounts with an explicit enumeration
 // outcome and the read outcome of each account's builder. enumerated is false
 // only when the account list itself could not be read; callers that cache
 // per-account data must then keep their known accounts and prune nothing.
-func (h *Handler) minimaxUsageAccountsOK() (accounts []menubarAccountUsage, enumerated bool) {
+func (h *Handler) minimaxUsageAccountsOK(visibility map[string]interface{}) (accounts []menubarAccountUsage, enumerated bool) {
 	if h.store == nil {
 		return nil, true
 	}
@@ -11014,16 +11014,15 @@ func (h *Handler) minimaxUsageAccountsOK() (accounts []menubarAccountUsage, enum
 		return nil, false
 	}
 	if len(rows) == 0 {
-		defID := h.defaultMiniMaxAccountID()
-		if defID > 0 {
-			rows = []store.ProviderAccount{
-				{ID: defID, Name: "default"},
-			}
-		}
+		// No registered account. Home can still show the unscoped waiting card.
+		return nil, true
 	}
 
 	accounts = make([]menubarAccountUsage, 0, len(rows))
 	for _, acc := range rows {
+		if visibility != nil && !minimaxAccountTelemetryEnabled(visibility, acc.ID) {
+			continue
+		}
 		usage, readOK, hasData := h.buildMiniMaxCurrentOK(acc.ID)
 		usage["accountId"] = acc.ID
 		usage["accountName"] = store.ProviderAccountAlias(acc)
@@ -11397,7 +11396,7 @@ func (h *Handler) buildMiniMaxCurrentOK(accountID int64) (response map[string]in
 			putResetCountdown(q, time.Until(*quota.ResetAt))
 		}
 		if h.minimaxTracker != nil && summaryModelName != "" {
-			if summary, err := h.minimaxTracker.UsageSummary(summaryModelName, accountID); err == nil && summary != nil {
+			if summary, err := h.minimaxTracker.CurrentSummary(summaryModelName, accountID, latest); err == nil && summary != nil {
 				q["currentRate"] = summary.CurrentRate
 				q["projectedUsage"] = summary.ProjectedUsage
 			}

@@ -50,8 +50,22 @@ func (s *Store) migrateForkOverlaySchema() error {
 }
 
 // backfillProviderAccount migrates only placeholder rows, so it is idempotent
-// and never changes historical account assignments made by a newer daemon.
+// and never changes historical account assignments made by a newer daemon. With
+// no such rows it does nothing: resolving the default account would create one,
+// which on an install with only named logins never polls and looks broken.
 func (s *Store) backfillProviderAccount(provider string, tables []string) error {
+	pending := false
+	for _, table := range tables {
+		var found bool
+		err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM ` + table + ` WHERE account_id = 0)`).Scan(&found)
+		if err != nil && !strings.Contains(err.Error(), "no such table") {
+			return fmt.Errorf("check %s for unassigned rows: %w", table, err)
+		}
+		pending = pending || found
+	}
+	if !pending {
+		return nil
+	}
 	accountID, err := s.defaultProviderAccountID(provider)
 	if err != nil {
 		return fmt.Errorf("ensure default %s account: %w", provider, err)

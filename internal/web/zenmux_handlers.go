@@ -104,6 +104,7 @@ func (h *Handler) buildZenmuxCurrentOK(ctx context.Context) (response map[string
 		return response, true, false
 	}
 	response["capturedAt"] = snap.CapturedAt
+	response["snapshotAt"] = snap.CapturedAt.Format(time.RFC3339)
 	response["plan"] = snap.Plan
 	response["currency"] = snap.Currency
 	response["baseUsdPerFlow"] = snap.BaseUSDPerFlow

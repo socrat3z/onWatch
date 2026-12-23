@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/onllm-dev/onwatch/v2/internal/api"
 	"github.com/onllm-dev/onwatch/v2/internal/store"
 )
 
@@ -120,6 +121,9 @@ func TestAntigravityManagerKeepsLegacyDefaultAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureDefaultProviderAccount: %v", err)
 	}
+	if _, err := fx.store.InsertAntigravitySnapshot(&api.AntigravitySnapshot{AccountID: legacy.ID, CapturedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("InsertAntigravitySnapshot: %v", err)
+	}
 	writeAntigravityHome(t, fx.root, "work")
 	fx.manager.Reload()
 
@@ -128,7 +132,7 @@ func TestAntigravityManagerKeepsLegacyDefaultAccount(t *testing.T) {
 		t.Fatalf("GetProviderAccountByID: %v", err)
 	}
 	if acc.DeletedAt != nil {
-		t.Fatal("the legacy default account must survive reconciliation")
+		t.Fatal("a default account with history must survive reconciliation")
 	}
 }
 

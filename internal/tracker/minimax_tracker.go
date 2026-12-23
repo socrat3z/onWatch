@@ -197,6 +197,25 @@ func (t *MiniMaxTracker) UsageSummary(modelName string, accountID int64) (*MiniM
 		return nil, fmt.Errorf("failed to query cycle history: %w", err)
 	}
 
+	latest, err := t.store.QueryLatestMiniMax(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query latest minimax: %w", err)
+	}
+	return summarizeMiniMax(modelName, active, history, latest), nil
+}
+
+// CurrentSummary is UsageSummary for callers that already hold the latest
+// snapshot and only need the current rate and projection. It skips the cycle
+// history scan, so its completed-cycle fields stay zero.
+func (t *MiniMaxTracker) CurrentSummary(modelName string, accountID int64, latest *api.MiniMaxSnapshot) (*MiniMaxSummary, error) {
+	active, err := t.store.QueryActiveMiniMaxCycle(modelName, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query active cycle: %w", err)
+	}
+	return summarizeMiniMax(modelName, active, nil, latest), nil
+}
+
+func summarizeMiniMax(modelName string, active *store.MiniMaxResetCycle, history []*store.MiniMaxResetCycle, latest *api.MiniMaxSnapshot) *MiniMaxSummary {
 	summary := &MiniMaxSummary{
 		ModelName:       modelName,
 		CompletedCycles: len(history),
@@ -226,10 +245,6 @@ func (t *MiniMaxTracker) UsageSummary(modelName string, accountID int64) (*MiniM
 		}
 	}
 
-	latest, err := t.store.QueryLatestMiniMax(accountID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query latest minimax: %w", err)
-	}
 	if latest != nil {
 		for _, m := range latest.Models {
 			if m.ModelName != modelName {
@@ -266,5 +281,5 @@ func (t *MiniMaxTracker) UsageSummary(modelName string, accountID int64) (*MiniM
 		}
 	}
 
-	return summary, nil
+	return summary
 }

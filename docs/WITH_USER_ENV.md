@@ -49,7 +49,8 @@ no reversible action for that yet. Concretely:
   normal upgrade path), `default` also keeps polling as a live account and the
   history is simply continuous.
 - If no `default` credential folder exists, `default` stops gaining data but
-  keeps all of it. Account reconciliation never soft-deletes `default`, because
+  keeps all of it. Account reconciliation never soft-deletes a `default` that
+  has data (an empty one is retired once a named login exists), because
   it is not backed by a credential directory like every other account.
 - Removing a named account's folder soft-deletes that account. This now applies
   to an account that never started - one registered with missing credentials -

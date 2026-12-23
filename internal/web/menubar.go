@@ -516,7 +516,7 @@ func (h *Handler) buildMenubarProviders(settings *menubar.Settings, includeHidde
 		add(h.menubarResolveCard("copilot", resolveProviderTabLabel("copilot", labels), "", payload, readOK, hasData, normalized.WarningPercent, normalized.CriticalPercent, nil))
 	}
 	if h.config != nil && h.config.HasProvider("codex") && h.providerDashboardVisible("codex", visibility) {
-		codexAccounts, enumerated := h.codexUsageAccountsOK()
+		codexAccounts, enumerated := h.codexUsageAccountsOK(nil)
 		if enumerated {
 			multiCodex := len(codexAccounts) > 1
 			for _, account := range codexAccounts {
@@ -550,7 +550,7 @@ func (h *Handler) buildMenubarProviders(settings *menubar.Settings, includeHidde
 		add(h.menubarResolveCard("antigravity", resolveProviderTabLabel("antigravity", labels), "", payload, readOK, hasData, normalized.WarningPercent, normalized.CriticalPercent, nil))
 	}
 	if h.config != nil && h.config.HasProvider("minimax") && h.providerDashboardVisible("minimax", visibility) {
-		minimaxAccounts, enumerated := h.minimaxUsageAccountsOK()
+		minimaxAccounts, enumerated := h.minimaxUsageAccountsOK(nil)
 		if enumerated {
 			multiMiniMax := len(minimaxAccounts) > 1
 			for _, account := range minimaxAccounts {

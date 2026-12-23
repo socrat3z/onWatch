@@ -62,6 +62,34 @@ func TestDetectCodexCredentials_ParsesOAuthTokens(t *testing.T) {
 	}
 }
 
+func TestReadCodexCredentialsFileUsesOnlyNamedLogin(t *testing.T) {
+	testhome.SetTestHome(t, t.TempDir())
+	isolateOpenCodeEnv(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CODEX_TOKEN", "ambient-token")
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if ReadCodexCredentialsFile(path) != nil {
+		t.Fatal("missing named login fell back to ambient credentials")
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ReadCodexCredentialsFile(path) != nil {
+		t.Fatal("malformed named login fell back to ambient credentials")
+	}
+	expiry := time.Unix(1893456000, 0)
+	access := makeExpJWT(t, expiry)
+	id := makeExpJWT(t, expiry.Add(-time.Hour))
+	data := `{"tokens":{"access_token":"` + access + `","id_token":"` + id + `","account_id":"work"}}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	creds := ReadCodexCredentialsFile(path)
+	if creds == nil || creds.SourcePath != path || creds.AccountID != "work" || !creds.ExpiresAt.Equal(expiry) {
+		t.Fatal("named login must retain its source, identity and access-token expiry")
+	}
+}
+
 func TestDetectCodexCredentials_ParsesAPIKey(t *testing.T) {
 	home := t.TempDir()
 	testhome.SetTestHome(t, home)

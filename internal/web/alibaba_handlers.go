@@ -569,6 +569,7 @@ func (h *Handler) buildAlibabaCurrentOK(accountID int64) (response map[string]in
 	hasData = true
 
 	response["capturedAt"] = latest.CapturedAt.Format(time.RFC3339)
+	response["snapshotAt"] = latest.CapturedAt.Format(time.RFC3339)
 	if latest.SpecCode != "" {
 		response["plan"] = latest.SpecCode
 	}

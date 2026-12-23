@@ -284,6 +284,34 @@ func TestCurrentBothHonoursPerAccountVisibility(t *testing.T) {
 	}
 }
 
+func TestCurrentBothOmitsFullyHiddenAccounts(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{"codex", "minimax", "antigravity"} {
+		t.Run(provider, func(t *testing.T) {
+			s, err := store.New(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			account, err := s.ResolveDefaultProviderAccount(provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			visibility := fmt.Sprintf(`{"%s:%d":{"polling":false}}`, provider, account.ID)
+			if err := s.SetSetting("provider_visibility", visibility); err != nil {
+				t.Fatal(err)
+			}
+			h := NewHandler(s, nil, nil, nil, allAccountProvidersTestConfig())
+			response := currentResponse(t, h, "/api/current?provider=both")
+			for _, key := range []string{provider, provider + "Accounts"} {
+				if _, exists := response[key]; exists {
+					t.Errorf("hidden account returned under %s", key)
+				}
+			}
+		})
+	}
+}
+
 func allAccountProvidersTestConfig() *config.Config {
 	cfg := multiProviderTestConfig()
 	cfg.CodexToken = "test_codex_token"

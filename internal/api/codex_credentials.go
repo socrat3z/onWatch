@@ -115,48 +115,19 @@ func DetectCodexCredentials(logger *slog.Logger) *CodexCredentials {
 
 	authPath := codexAuthPath()
 	if authPath != "" {
-		data, err := os.ReadFile(authPath)
+		creds, err := readCodexCredentialsFile(authPath)
 		if err != nil {
-			logger.Debug("Codex auth file not readable", "path", authPath, "error", err)
-		} else {
-			var auth codexAuthFile
-			if err := json.Unmarshal(data, &auth); err != nil {
-				logger.Debug("Codex auth file parse failed", "path", authPath, "error", err)
-			} else {
-				idToken := strings.TrimSpace(auth.Tokens.IDToken)
-				accessToken := strings.TrimSpace(auth.Tokens.AccessToken)
-				// Access token expiry is the source of truth (see CodexTokenExpiry).
-				expiresAt := CodexTokenExpiry(accessToken, idToken)
-				var expiresIn time.Duration
-				if !expiresAt.IsZero() {
-					expiresIn = time.Until(expiresAt)
-				}
-
-				creds := &CodexCredentials{
-					AccessToken:  accessToken,
-					RefreshToken: strings.TrimSpace(auth.Tokens.RefreshToken),
-					IDToken:      idToken,
-					APIKey:       strings.TrimSpace(auth.OpenAIAPIKey),
-					AccountID:    strings.TrimSpace(auth.Tokens.AccountID),
-					UserID:       ParseIDTokenUserID(idToken),
-					ExpiresAt:    expiresAt,
-					ExpiresIn:    expiresIn,
-					Source:       CredentialSourceCodex,
-					SourcePath:   authPath,
-				}
-
-				if creds.AccessToken != "" || creds.APIKey != "" {
-					if !expiresAt.IsZero() {
-						logger.Debug("Codex credentials loaded",
-							"path", authPath,
-							"expires_in", expiresIn.Round(time.Minute),
-							"has_refresh_token", creds.RefreshToken != "")
-					}
-					return creds
-				}
-
-				logger.Debug("Codex auth file has no usable token", "path", authPath)
+			logger.Debug("Codex auth file not usable", "path", authPath, "error", err)
+		} else if creds != nil {
+			if !creds.ExpiresAt.IsZero() {
+				logger.Debug("Codex credentials loaded",
+					"path", authPath,
+					"expires_in", creds.ExpiresIn.Round(time.Minute),
+					"has_refresh_token", creds.RefreshToken != "")
 			}
+			return creds
+		} else {
+			logger.Debug("Codex auth file has no usable token", "path", authPath)
 		}
 	} else {
 		logger.Debug("Codex auth path unavailable")
@@ -185,34 +156,43 @@ func ReadCodexCredentialsFile(authPath string) *CodexCredentials {
 	if authPath == "" {
 		return nil
 	}
+	creds, _ := readCodexCredentialsFile(authPath)
+	return creds
+}
+
+// Only global discovery may fall back to OpenCode or CODEX_TOKEN.
+func readCodexCredentialsFile(authPath string) (*CodexCredentials, error) {
 	data, err := os.ReadFile(authPath)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var auth codexAuthFile
 	if err := json.Unmarshal(data, &auth); err != nil {
-		return nil
+		return nil, err
 	}
 	accessToken := strings.TrimSpace(auth.Tokens.AccessToken)
 	apiKey := strings.TrimSpace(auth.OpenAIAPIKey)
 	if accessToken == "" && apiKey == "" {
-		return nil
+		return nil, nil
 	}
 	idToken := strings.TrimSpace(auth.Tokens.IDToken)
-	expiresAt := ParseIDTokenExpiry(accessToken)
-	if expiresAt.IsZero() {
-		expiresAt = ParseIDTokenExpiry(idToken)
-	}
+	expiresAt := CodexTokenExpiry(accessToken, idToken)
 	var expiresIn time.Duration
 	if !expiresAt.IsZero() {
 		expiresIn = time.Until(expiresAt)
 	}
 	return &CodexCredentials{
-		AccessToken: accessToken, RefreshToken: strings.TrimSpace(auth.Tokens.RefreshToken),
-		IDToken: idToken, APIKey: apiKey, AccountID: strings.TrimSpace(auth.Tokens.AccountID),
-		UserID: ParseIDTokenUserID(idToken), ExpiresAt: expiresAt, ExpiresIn: expiresIn,
-		Source: CredentialSourceCodex, SourcePath: authPath,
-	}
+		AccessToken:  accessToken,
+		RefreshToken: strings.TrimSpace(auth.Tokens.RefreshToken),
+		IDToken:      idToken,
+		APIKey:       apiKey,
+		AccountID:    strings.TrimSpace(auth.Tokens.AccountID),
+		UserID:       ParseIDTokenUserID(idToken),
+		ExpiresAt:    expiresAt,
+		ExpiresIn:    expiresIn,
+		Source:       CredentialSourceCodex,
+		SourcePath:   authPath,
+	}, nil
 }
 
 // detectOpenCodeCredentials loads ChatGPT OAuth credentials from OpenCode's

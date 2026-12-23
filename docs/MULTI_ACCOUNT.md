@@ -214,7 +214,7 @@ rewrite reset cycles, and that is not reversible.
 - If a `default` credential folder exists, it also keeps polling as a live
   account and the history is continuous.
 - If not, `default` stops gaining data but keeps all of it. Reconciliation never
-  soft-deletes `default`, because unlike every other account it is not backed by
+  soft-deletes a `default` that has data, because unlike every other account it is not backed by
   a credential directory.
 
 For the container image, existing single-account volumes are copied to `default`

@@ -32,19 +32,22 @@ func (s *Store) UpdateProviderAccountAlias(provider string, accountID int64, ali
 	if alias == "" || len([]rune(alias)) > 64 {
 		return fmt.Errorf("account alias must be 1-64 characters")
 	}
-	account, err := s.ResolveProviderAccount(provider, accountID)
-	if err != nil {
+	if _, err := s.ResolveProviderAccount(provider, accountID); err != nil {
 		return err
 	}
-	metadata := map[string]interface{}{}
-	_ = json.Unmarshal([]byte(account.Metadata), &metadata)
-	metadata["alias"] = alias
-	encoded, err := json.Marshal(metadata)
-	if err != nil {
-		return err
+	if _, err := s.db.Exec(
+		`UPDATE provider_accounts SET metadata = json_set(`+accountMetadataJSON+`, '$.alias', ?) WHERE id = ?`,
+		alias, accountID,
+	); err != nil {
+		return fmt.Errorf("failed to update account alias: %w", err)
 	}
-	return s.UpdateProviderAccountMetadata(accountID, string(encoded))
+	return nil
 }
+
+// accountMetadataJSON is the stored metadata, or an empty object when the
+// column is NULL, blank or not JSON. Updates set single fields on top of it in
+// one statement, so an alias edit and a health update cannot undo each other.
+const accountMetadataJSON = `(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END)`
 
 // EnsureDefaultProviderAccount returns the real global database ID for a
 // provider's default account. Only Codex retains its historical ID=1 contract.
@@ -158,6 +161,9 @@ const (
 // SetProviderAccountCredentialHealth merges credential state into an account's
 // metadata, leaving the user's alias untouched. It skips the write when nothing
 // changed, so the once-a-minute reconcile does not churn the database.
+//
+// "unverified" means discovery cannot tell, so it never replaces the "ok" that a
+// successful poll recorded.
 func (s *Store) SetProviderAccountCredentialHealth(accountID int64, state, credentialPath string) error {
 	account, err := s.GetProviderAccountByID(accountID)
 	if err != nil {
@@ -166,22 +172,43 @@ func (s *Store) SetProviderAccountCredentialHealth(accountID int64, state, crede
 	if account == nil {
 		return fmt.Errorf("account %d not found", accountID)
 	}
-	metadata := map[string]interface{}{}
-	_ = json.Unmarshal([]byte(account.Metadata), &metadata)
-	if metadata["credentials"] == state && metadata["credentials_path"] == credentialPath {
-		return nil
+	var path interface{}
+	if credentialPath != "" {
+		path = credentialPath
 	}
-	metadata["credentials"] = state
-	if credentialPath == "" {
-		delete(metadata, "credentials_path")
-	} else {
-		metadata["credentials_path"] = credentialPath
+	// json_patch drops a key whose new value is null, which clears the path.
+	if _, err := s.db.Exec(
+		`UPDATE provider_accounts
+		SET metadata = json_patch(`+accountMetadataJSON+`, json_object('credentials', ?, 'credentials_path', ?))
+		WHERE id = ?
+		  AND (json_extract(`+accountMetadataJSON+`, '$.credentials') IS NOT ?
+		    OR json_extract(`+accountMetadataJSON+`, '$.credentials_path') IS NOT ?)
+		  AND NOT (? = '`+AccountCredentialsUnverified+`'
+		    AND json_extract(`+accountMetadataJSON+`, '$.credentials') IS '`+AccountCredentialsOK+`')`,
+		state, path, accountID, state, path, state,
+	); err != nil {
+		return fmt.Errorf("failed to update account credential health: %w", err)
 	}
-	encoded, err := json.Marshal(metadata)
+	return nil
+}
+
+// RetireEmptyAntigravityPlaceholder soft-deletes the "default" account when it
+// holds no polled data. Older versions created it on every install; next to
+// named logins it can never poll, so it would read as a failing account forever.
+// An account with any history is kept. A login folder named "default" restores
+// the row through CreateOrRestoreProviderAccount.
+func (s *Store) RetireEmptyAntigravityPlaceholder(accountID int64) error {
+	_, err := s.db.Exec(
+		`UPDATE provider_accounts SET deleted_at = ?
+		WHERE id = ? AND provider = 'antigravity' AND name = ? AND deleted_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM antigravity_snapshots WHERE account_id = ?)
+		  AND NOT EXISTS (SELECT 1 FROM antigravity_reset_cycles WHERE account_id = ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano), accountID, DefaultProviderAccountName, accountID, accountID,
+	)
 	if err != nil {
-		return err
+		return fmt.Errorf("retire empty antigravity placeholder: %w", err)
 	}
-	return s.UpdateProviderAccountMetadata(accountID, string(encoded))
+	return nil
 }
 
 // ProviderAccountCredentialHealth reports the credential state recorded for an
