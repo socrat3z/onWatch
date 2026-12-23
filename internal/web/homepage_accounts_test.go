@@ -164,7 +164,6 @@ func TestAppJSHomepageRendersEveryProfileWidget(t *testing.T) {
 	appJS := readStaticAppJS(t)
 	for _, required := range []string{
 		"const MULTI_ACCOUNT_PROVIDER_KEYS = {",
-		"anthropic: 'anthropicAccounts'",
 		"antigravity: 'antigravityAccounts'",
 		"function renderHomepageAccountsHTML(provider, accounts)",
 		"function groupedAccountEntry(provider, accounts)",

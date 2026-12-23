@@ -260,14 +260,20 @@ type AnthropicQuota struct {
 	Name        string
 	Utilization float64
 	ResetsAt    *time.Time
+	// ResetsAtUnparsed is set when Anthropic sent a reset time that could not
+	// be read, so a nil ResetsAt does not mean the window has not started.
+	ResetsAtUnparsed bool
 }
 
 // AnthropicSnapshot represents a point-in-time capture of all Anthropic quotas.
 type AnthropicSnapshot struct {
 	ID         int64
 	CapturedAt time.Time
-	Quotas     []AnthropicQuota
-	RawJSON    string
+	// AccountID is the provider_accounts id of the Claude login this sample
+	// belongs to. 0 means the System default account.
+	AccountID int64
+	Quotas    []AnthropicQuota
+	RawJSON   string
 }
 
 // anthropicDisplayNames maps API keys to human-readable labels.
@@ -351,6 +357,8 @@ func (r AnthropicQuotaResponse) ToSnapshot(capturedAt time.Time) *AnthropicSnaps
 		if entry.ResetsAt != nil && *entry.ResetsAt != "" {
 			if t, err := time.Parse(time.RFC3339, *entry.ResetsAt); err == nil {
 				q.ResetsAt = &t
+			} else {
+				q.ResetsAtUnparsed = true
 			}
 		}
 		snapshot.Quotas = append(snapshot.Quotas, q)

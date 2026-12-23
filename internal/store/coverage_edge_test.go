@@ -34,9 +34,8 @@ func TestDroppedTable_QueryLatestAnthropic_QuotaValuesError(t *testing.T) {
 
 	// Insert a snapshot directly (bypassing quota values insert)
 	_, err := s.db.Exec(
-		`INSERT INTO anthropic_snapshots (account_id, captured_at, raw_json, quota_count) VALUES (?, ?, '{}', 0)`,
-		defaultAccountIDForTest(t, s, "anthropic"),
-		time.Now().UTC().Format(time.RFC3339Nano),
+		`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count, account_id) VALUES (?, '{}', 0, ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano), s.AnthropicDefaultAccountID(),
 	)
 	if err != nil {
 		t.Fatalf("Direct insert: %v", err)
@@ -59,9 +58,8 @@ func TestDroppedTable_QueryAnthropicRange_QuotaValuesError(t *testing.T) {
 		accountID = 1
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO anthropic_snapshots (account_id, captured_at, raw_json, quota_count) VALUES (?, ?, '{}', 0)`,
-		accountID,
-		now.Format(time.RFC3339Nano),
+		`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count, account_id) VALUES (?, '{}', 0, ?)`,
+		now.Format(time.RFC3339Nano), s.AnthropicDefaultAccountID(),
 	)
 	if err != nil {
 		t.Fatalf("Direct insert: %v", err)

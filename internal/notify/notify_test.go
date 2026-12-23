@@ -871,6 +871,124 @@ func TestNotificationEngine_ConfigureSMTP_CurrentKeyEncryptedPasswordDoesNotRewr
 	}
 }
 
+// TestNotificationEngine_ConfigureSMTP_UnwrapsNestedPassword covers stored
+// passwords that were encrypted more than once (an old settings or migration
+// path encrypted an already-encrypted value). ConfigureSMTP must unwrap every
+// layer, otherwise it hands remaining ciphertext to the server as the
+// password, which becomes an oversized AUTH line.
+func TestNotificationEngine_ConfigureSMTP_UnwrapsNestedPassword(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	defer s.Close()
+
+	key, err := GenerateEncryptionKey()
+	if err != nil {
+		t.Fatalf("GenerateEncryptionKey failed: %v", err)
+	}
+	plaintext := "real-smtp-password"
+	once, err := Encrypt(plaintext, key)
+	if err != nil {
+		t.Fatalf("Encrypt failed: %v", err)
+	}
+	twice, err := Encrypt(once, key)
+	if err != nil {
+		t.Fatalf("second Encrypt failed: %v", err)
+	}
+
+	smtpJSON, _ := json.Marshal(smtpSettingsJSON{
+		Host:        "smtp.example.com",
+		Port:        587,
+		Username:    "user@test.com",
+		Password:    twice,
+		Protocol:    "none",
+		FromAddress: "alerts@onwatch.dev",
+		FromName:    "onWatch",
+		To:          "admin@example.com",
+	})
+	if err := s.SetSetting("smtp", string(smtpJSON)); err != nil {
+		t.Fatalf("SetSetting smtp failed: %v", err)
+	}
+
+	engine := newTestEngine(t, s)
+	engine.SetEncryptionKey(key)
+	if err := engine.ConfigureSMTP(); err != nil {
+		t.Fatalf("ConfigureSMTP failed: %v", err)
+	}
+
+	engine.mu.RLock()
+	mailer := engine.mailer
+	engine.mu.RUnlock()
+	if mailer == nil {
+		t.Fatal("expected configured mailer")
+	}
+	if mailer.config.Password != plaintext {
+		t.Fatalf("mailer password = %q, want the fully unwrapped %q", mailer.config.Password, plaintext)
+	}
+
+	// The stored value must be normalized to a single layer.
+	updatedJSON, err := s.GetSetting("smtp")
+	if err != nil {
+		t.Fatalf("GetSetting smtp failed: %v", err)
+	}
+	var updated smtpSettingsJSON
+	if err := json.Unmarshal([]byte(updatedJSON), &updated); err != nil {
+		t.Fatalf("Unmarshal updated smtp JSON failed: %v", err)
+	}
+	decrypted, err := Decrypt(updated.Password, key)
+	if err != nil {
+		t.Fatalf("normalized stored password should be a single current-key layer: %v", err)
+	}
+	if decrypted != plaintext {
+		t.Fatalf("normalized stored password decrypts to %q, want %q", decrypted, plaintext)
+	}
+}
+
+// TestNotificationEngine_ConfigureSMTP_RejectsOversizedStoredPassword verifies
+// that a stored password beyond the peeling bound fails closed with an
+// actionable error instead of configuring a mailer that would send an
+// oversized AUTH command.
+func TestNotificationEngine_ConfigureSMTP_RejectsOversizedStoredPassword(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	defer s.Close()
+
+	key, err := GenerateEncryptionKey()
+	if err != nil {
+		t.Fatalf("GenerateEncryptionKey failed: %v", err)
+	}
+
+	smtpJSON, _ := json.Marshal(smtpSettingsJSON{
+		Host:        "smtp.example.com",
+		Port:        587,
+		Username:    "user@test.com",
+		Password:    strings.Repeat("A", maxStoredSMTPSecretLen+1),
+		Protocol:    "none",
+		FromAddress: "alerts@onwatch.dev",
+		FromName:    "onWatch",
+		To:          "admin@example.com",
+	})
+	if err := s.SetSetting("smtp", string(smtpJSON)); err != nil {
+		t.Fatalf("SetSetting smtp failed: %v", err)
+	}
+
+	engine := newTestEngine(t, s)
+	engine.SetEncryptionKey(key)
+	err = engine.ConfigureSMTP()
+	if err == nil {
+		t.Fatal("expected ConfigureSMTP to reject an oversized stored password")
+	}
+	if !strings.Contains(err.Error(), "re-enter") {
+		t.Errorf("expected actionable error, got %v", err)
+	}
+
+	engine.mu.RLock()
+	mailer := engine.mailer
+	engine.mu.RUnlock()
+	if mailer != nil {
+		t.Error("expected no mailer to be configured with a corrupt password")
+	}
+}
+
 func TestNotificationEngine_ConfigurePush(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -1451,5 +1569,28 @@ func TestNotificationOverrideKey(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("notificationOverrideKey(%q, %q) = %q, want %q", tt.provider, tt.quotaKey, got, tt.want)
 		}
+	}
+}
+
+// With two Claude logins an alert must say which one it is about.
+func TestQuotaAlertNamesTheAccount(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	defer s.Close()
+	engine := newTestEngine(t, s)
+
+	labelled := QuotaStatus{Provider: "anthropic", QuotaKey: "five_hour", Utilization: 96, AccountID: "1349", AccountLabel: "Ann (Max 5x)"}
+	if subject := engine.buildSubject(labelled, "critical"); !strings.Contains(subject, "Anthropic (Ann (Max 5x))") {
+		t.Errorf("subject = %q, want the account named", subject)
+	}
+	if body := engine.buildBody(labelled, "critical"); !strings.Contains(body, "Account: Ann (Max 5x)\n") {
+		t.Errorf("body = %q, want an Account line", body)
+	}
+	plain := QuotaStatus{Provider: "anthropic", QuotaKey: "five_hour", Utilization: 96}
+	if subject := engine.buildSubject(plain, "critical"); subject != "[CRITICAL] Anthropic quota five_hour at 96.0%" {
+		t.Errorf("subject without an account = %q, want it unchanged", subject)
+	}
+	if body := engine.buildBody(plain, "critical"); strings.Contains(body, "Account:") {
+		t.Errorf("body without an account = %q, want no Account line", body)
 	}
 }

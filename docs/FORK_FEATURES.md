@@ -2,7 +2,7 @@
 
 What this fork carries on top of upstream (`onllm-dev/onWatch`). Every section names files that exist. Anything not in this document is stock upstream. For the review that produced this list and the plan for shrinking it, see [FORK_DELTA_MULTI_ANGLE_REVIEW.md](FORK_DELTA_MULTI_ANGLE_REVIEW.md).
 
-Stock behaviour the fork deliberately does **not** change: Anthropic authentication (OAuth refresh, rate-limit handling, credential files), `provider_accounts` and Codex/MiniMax/Alibaba multi-account, OpenRouter as a provider, the Codex auto quota-starter, and `internal/testutil/testhome`.
+Stock behaviour the fork deliberately does **not** change: Anthropic authentication (OAuth refresh, rate-limit handling, credential files) and Anthropic multi-account, `provider_accounts` and Codex/MiniMax/Alibaba multi-account, OpenRouter as a provider, the Codex auto quota-starter, and `internal/testutil/testhome`.
 
 ---
 
@@ -27,7 +27,7 @@ Upstream already supports multiple Codex, MiniMax and Alibaba Token Plan account
 - **Homepage grouping**: every multi-account provider renders as one card with one widget per account. The mapping lives in `MULTI_ACCOUNT_PROVIDER_KEYS` in `internal/web/static/fork_overlay.js`; stock Codex, MiniMax and Alibaba keep their upstream pickers and are only registered there so the homepage groups them.
 - Docs: [MULTI_ACCOUNT.md](MULTI_ACCOUNT.md).
 
-Anthropic is **not** multi-account in this fork. Only the default Claude login is polled.
+Anthropic multi-account is stock upstream ([ANTHROPIC_ACCOUNTS.md](ANTHROPIC_ACCOUNTS.md)), including its schema migration and header picker. The fork adds nothing to it, and the Home view shows upstream's primary Claude account only. In the `with-user-env` image only the default Claude login is wired up.
 
 ## 3. Antigravity CLI fixes
 
@@ -43,7 +43,7 @@ Anthropic is **not** multi-account in this fork. Only the default Claude login i
 ## 5. Dashboard
 
 - `internal/web/static/fork_overlay.js`, `fork_overlay.css`, linked from `templates/layout.html` - account picker and rename dialog, provider freshness banner, reset countdowns, balanced cards. Freshness chips and the banner age in place from the stored snapshot timestamp once a minute, so they stay truthful when polling stops without re-rendering the cards (focus, hover and scroll position survive an outage).
-- `internal/web/static/app.js`, `internal/web/dashboard_tabs.go`, `templates/dashboard.html` - the combined view is the first tab, labelled "Home" and titled "Harness Overview".
+- `internal/web/frontend/legacy.js` (bundled into `static/app.js` by `./app.sh --generate`), `internal/web/dashboard_tabs.go`, `templates/dashboard.html` - the combined view comes first in the header, labelled "Home" and titled "Harness Overview" (screen readers only). Its cards replace upstream's mini-charts and collapse buttons, and no saved default provider redirects away from it.
 
 ## 6. Small fixes and repo hygiene
 

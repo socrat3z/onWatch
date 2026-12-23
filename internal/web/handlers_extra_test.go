@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
+	"github.com/onllm-dev/onwatch/v2/internal/config"
 	"github.com/onllm-dev/onwatch/v2/internal/store"
 	"github.com/onllm-dev/onwatch/v2/internal/tracker"
 	"github.com/onllm-dev/onwatch/v2/internal/update"
@@ -803,9 +804,10 @@ func TestHandler_Insights_Anthropic_WithMultipleQuotas(t *testing.T) {
 	if !ok {
 		t.Fatal("expected stats array")
 	}
-	// One stat per quota when no completed cycles
-	if len(stats) != 3 {
-		t.Errorf("expected 3 stats (one per quota), got %d", len(stats))
+	// Tiles for the 5-hour window and the week only; per-model quotas have
+	// their own cards.
+	if len(stats) != 2 {
+		t.Errorf("expected 2 stats (5-hour and weekly), got %d", len(stats))
 	}
 }
 
@@ -2192,6 +2194,126 @@ func TestHandler_CycleOverview_Anthropic_WithLimitParam(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", rr.Code)
+	}
+}
+
+// Grok insights must use the severities the dashboard styles (positive, info,
+// warning, negative; not "high"/"medium") and carry a metric, so no card renders
+// as an unstyled bare title.
+func TestHandler_GrokInsightsUseFrontendSeveritiesAndMetrics(t *testing.T) {
+	t.Parallel()
+	styled := map[string]bool{"positive": true, "info": true, "warning": true, "negative": true}
+	reset := time.Now().Add(36 * time.Hour).UTC()
+	cases := []struct {
+		name      string
+		util      float64
+		wantTitle string
+		wantSev   string
+	}{
+		{name: "idle", util: 0, wantTitle: "Next Reset", wantSev: "info"},
+		{name: "moderate", util: 80, wantTitle: "Moderate Credit Usage", wantSev: "warning"},
+		{name: "high", util: 95, wantTitle: "High Credit Usage", wantSev: "negative"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, err := store.New(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			_, err = s.InsertGrokSnapshot(&api.GrokSnapshot{
+				CapturedAt: time.Now().UTC(),
+				AccountID:  store.DefaultGrokAccountID,
+				Quotas:     []api.GrokQuota{{Name: "credits", Utilization: tc.util, ResetsAt: &reset}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := NewHandler(s, nil, nil, nil, &config.Config{})
+			got := h.buildGrokInsights(map[string]bool{}).Insights
+			if len(got) == 0 || got[0].Title != tc.wantTitle || got[0].Severity != tc.wantSev {
+				t.Fatalf("first insight = %#v, want %q with severity %q", got, tc.wantTitle, tc.wantSev)
+			}
+			for _, in := range got {
+				if !styled[in.Severity] {
+					t.Errorf("%q has severity %q, which the dashboard does not style", in.Title, in.Severity)
+				}
+				if in.Metric == "" {
+					t.Errorf("%q has no metric and renders as a bare title", in.Title)
+				}
+				if in.Key == "" {
+					t.Errorf("%q has no key, so its hide button never renders", in.Title)
+				}
+			}
+		})
+	}
+}
+
+// Kimi insights follow the same contract as Grok: styled severities, a metric,
+// and the key the hidden-insight check uses so the card can be hidden.
+func TestHandler_KimiInsightsUseFrontendSeveritiesMetricsAndKeys(t *testing.T) {
+	t.Parallel()
+	styled := map[string]bool{"positive": true, "info": true, "warning": true, "negative": true}
+	reset := time.Now().Add(3 * time.Hour).UTC()
+	cases := []struct {
+		util    float64
+		wantKey string
+		wantSev string
+	}{
+		{util: 80, wantKey: "moderate_usage", wantSev: "warning"},
+		{util: 95, wantKey: "high_usage", wantSev: "negative"},
+	}
+	for _, tc := range cases {
+		s, err := store.New(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.InsertKimiSnapshot(&api.KimiSnapshot{
+			CapturedAt: time.Now().UTC(),
+			AccountID:  store.DefaultKimiAccountID,
+			Quotas:     []api.KimiQuota{{Name: "weekly", Utilization: tc.util, ResetsAt: &reset}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := NewHandler(s, nil, nil, nil, &config.Config{})
+		got := h.buildKimiInsights(map[string]bool{}).Insights
+		if len(got) != 2 || got[0].Key != tc.wantKey || got[0].Severity != tc.wantSev || got[1].Key != "resets_at" {
+			t.Fatalf("util %.0f: insights = %#v, want %q (%s) then resets_at", tc.util, got, tc.wantKey, tc.wantSev)
+		}
+		for _, in := range got {
+			if !styled[in.Severity] || in.Metric == "" {
+				t.Errorf("util %.0f: %q has severity %q, metric %q", tc.util, in.Title, in.Severity, in.Metric)
+			}
+		}
+		if hidden := h.buildKimiInsights(map[string]bool{tc.wantKey: true}).Insights; len(hidden) != 1 {
+			t.Errorf("util %.0f: hiding %q left %d insights, want 1", tc.util, tc.wantKey, len(hidden))
+		}
+		s.Close()
+	}
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := NewHandler(s, nil, nil, nil, &config.Config{}).buildKimiInsights(map[string]bool{}).Insights; len(got) != 0 {
+		t.Fatalf("no snapshot: insights = %#v, want none", got)
+	}
+}
+
+// Without a snapshot Grok returns no insights, so the dashboard shows its own
+// "keep tracking" text instead of a title-only "Getting Started" card.
+func TestHandler_GrokInsightsEmptyWithoutSnapshot(t *testing.T) {
+	t.Parallel()
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := NewHandler(s, nil, nil, nil, &config.Config{})
+	if got := h.buildGrokInsights(map[string]bool{}).Insights; len(got) != 0 {
+		t.Fatalf("insights = %#v, want none", got)
 	}
 }
 
@@ -11189,9 +11311,11 @@ func TestHandler_BuildAnthropicInsights_ExhaustsBeforeReset(t *testing.T) {
 	defer s.Close()
 
 	now := time.Now().UTC()
-	resetsAt := now.Add(5 * time.Hour) // 5 hours to reset
+	// 3 hours to reset: the window started 2 hours ago, so the readings
+	// below all belong to it (readings from before a window are ignored).
+	resetsAt := now.Add(3 * time.Hour)
 
-	// Insert snapshots with rapidly increasing utilization (50%/hr)
+	// Insert snapshots with rapidly increasing utilization (60%/hr)
 	// This should trigger ExhaustsFirst or high-projected paths
 	for i := 0; i < 15; i++ {
 		util := float64(i) * 5.0 // 0, 5, 10, ..., 70
@@ -11309,6 +11433,69 @@ func TestHandler_BuildAnthropicInsights_IdleRate(t *testing.T) {
 	}
 	if !hasIdle {
 		t.Log("expected idle insight for flat utilization (may require specific rate computation)")
+	}
+}
+
+// A weekly limit at 87% three days in is heading for the limit at the week's
+// pace, even if nothing was used in the last hour: the row is red. A 5-hour
+// window with no use in the last 30 minutes ends where it is.
+func TestHandler_BuildAnthropicInsights_IdleNearLimitWarns(t *testing.T) {
+	t.Parallel()
+	s, _ := store.New(":memory:")
+	defer s.Close()
+
+	now := time.Now().UTC()
+	fiveReset := now.Add(3 * time.Hour)
+	weekReset := now.Add(4 * 24 * time.Hour)
+	for i := 0; i < 15; i++ {
+		s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{
+			CapturedAt: now.Add(-time.Duration(15-i) * 5 * time.Minute),
+			Quotas: []api.AnthropicQuota{
+				{Name: "five_hour", Utilization: 25.0, ResetsAt: &fiveReset},
+				{Name: "seven_day", Utilization: 87.0, ResetsAt: &weekReset},
+			},
+			RawJSON: `{}`,
+		})
+	}
+	h := NewHandler(s, nil, nil, nil, createTestConfigWithAnthropic())
+	h.SetAnthropicTracker(tracker.NewAnthropicTracker(s, nil))
+	resp := h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour)
+
+	byKey := map[string]insightItem{}
+	for _, item := range resp.Insights {
+		byKey[item.Key] = item
+	}
+	weekly, ok := byKey["forecast_seven_day"]
+	if !ok {
+		t.Fatalf("no weekly forecast row in %+v", resp.Insights)
+	}
+	if weekly.Severity != "negative" || !strings.HasPrefix(weekly.Metric, "Limit in ") || !strings.HasPrefix(weekly.Sublabel, "resets in ") {
+		t.Errorf("weekly at 87%% = %q %q %q; want a red Limit in row", weekly.Severity, weekly.Metric, weekly.Sublabel)
+	}
+	five := byKey["forecast_five_hour"]
+	if five.Metric != "~25% at reset" || five.Severity != "info" {
+		t.Errorf("idle five-hour at 25%% = %q %q; want it to end where it is", five.Severity, five.Metric)
+	}
+}
+
+func TestWarnIdleNearLimit(t *testing.T) {
+	for _, tc := range []struct {
+		util         float64
+		sublabel     string
+		wantSeverity string
+		wantMetric   string
+		wantSublabel string
+	}{
+		{50, "resets in 2h", "positive", "Idle", "resets in 2h"},
+		{80, "resets in 2h", "warning", "80% used", "idle - resets in 2h"},
+		{97, "", "negative", "97% used", "idle"},
+	} {
+		item := insightItem{Severity: "positive", Metric: "Idle", Sublabel: tc.sublabel}
+		warnIdleNearLimit(&item, tc.util)
+		if item.Severity != tc.wantSeverity || item.Metric != tc.wantMetric || item.Sublabel != tc.wantSublabel {
+			t.Errorf("%.0f%%: got %q %q %q, want %q %q %q", tc.util, item.Severity, item.Metric, item.Sublabel,
+				tc.wantSeverity, tc.wantMetric, tc.wantSublabel)
+		}
 	}
 }
 

@@ -1,137 +1,114 @@
 package web
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 )
 
-// RateLimiter implements simple IP-based rate limiting
-type RateLimiter struct {
-	attempts    map[string]int       // IP -> attempt count
-	lastAttempt map[string]time.Time // IP -> last attempt time
-	mu          sync.Mutex
-	maxAttempts int
-	window      time.Duration
+// trustedProxyNets holds ONWATCH_TRUSTED_PROXY_CIDRS, the same setting the
+// trusted_proxy auth mode uses. A request may only assert its origin through
+// forwarding headers when its direct TCP peer is loopback or inside one of
+// these networks. Empty until SetTrustedProxyNetworks runs, which fails closed.
+var (
+	trustedProxyNetsMu sync.RWMutex
+	trustedProxyNets   []*net.IPNet
+)
+
+// SetTrustedProxyNetworks sets the reverse-proxy networks whose X-Forwarded-For
+// and X-Real-Ip headers getClientIP honors. Loopback is always trusted.
+func SetTrustedProxyNetworks(nets []*net.IPNet) {
+	cp := append([]*net.IPNet(nil), nets...)
+	trustedProxyNetsMu.Lock()
+	trustedProxyNets = cp
+	trustedProxyNetsMu.Unlock()
 }
 
-// NewRateLimiter creates a new rate limiter
-func NewRateLimiter(maxAttempts int, window time.Duration) *RateLimiter {
-	return &RateLimiter{
-		attempts:    make(map[string]int),
-		lastAttempt: make(map[string]time.Time),
-		maxAttempts: maxAttempts,
-		window:      window,
-	}
+func trustedProxyNetworks() []*net.IPNet {
+	trustedProxyNetsMu.RLock()
+	defer trustedProxyNetsMu.RUnlock()
+	return trustedProxyNets
 }
 
-// Allow checks if a request from the given IP should be allowed
-func (rl *RateLimiter) Allow(ip string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	now := time.Now()
-	lastTime, exists := rl.lastAttempt[ip]
-
-	// Reset counter if window has passed
-	if exists && now.Sub(lastTime) > rl.window {
-		rl.attempts[ip] = 0
-	}
-
-	// Check if over limit
-	if rl.attempts[ip] >= rl.maxAttempts {
+// isTrustedProxyPeer reports whether ip (the direct TCP peer) is allowed to
+// supply X-Forwarded-For / X-Real-Ip. Loopback is trusted so a same-host
+// reverse proxy keeps working; remote peers must be configured explicitly.
+func isTrustedProxyPeer(ip net.IP) bool {
+	if ip == nil {
 		return false
 	}
-
-	// Increment counter
-	rl.attempts[ip]++
-	rl.lastAttempt[ip] = now
-
-	return true
-}
-
-// GetRemaining returns remaining attempts and time until reset
-func (rl *RateLimiter) GetRemaining(ip string) (int, time.Duration) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	lastTime, exists := rl.lastAttempt[ip]
-	if !exists {
-		return rl.maxAttempts, 0
+	if ip.IsLoopback() {
+		return true
 	}
-
-	// If window passed, full reset
-	if time.Since(lastTime) > rl.window {
-		return rl.maxAttempts, 0
-	}
-
-	remaining := rl.maxAttempts - rl.attempts[ip]
-	if remaining < 0 {
-		remaining = 0
-	}
-
-	resetIn := rl.window - time.Since(lastTime)
-	return remaining, resetIn
-}
-
-// RateLimitMiddleware creates a middleware that rate limits specific endpoints
-func RateLimitMiddleware(limiter *RateLimiter, logger interface{ Warn(msg string, args ...any) }) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := getClientIP(r)
-
-			if !limiter.Allow(ip) {
-				remaining, resetIn := limiter.GetRemaining(ip)
-				logger.Warn("rate limit exceeded", "ip", ip, "path", r.URL.Path, "remaining", remaining, "reset_in", resetIn)
-
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", formatDurationSeconds(resetIn))
-				w.WriteHeader(http.StatusTooManyRequests)
-				json.NewEncoder(w).Encode(map[string]interface{}{
-					"error":          "rate limit exceeded",
-					"retry_after":    formatDurationSeconds(resetIn),
-					"retry_after_ms": int(resetIn.Milliseconds()),
-				})
-				return
-			}
-
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
-// getClientIP extracts the client IP from the request
-func getClientIP(r *http.Request) string {
-	// Check X-Forwarded-For header (for proxies)
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff != "" {
-		// Take the first IP in the chain
-		ips := strings.Split(xff, ",")
-		if len(ips) > 0 {
-			return strings.TrimSpace(ips[0])
+	for _, n := range trustedProxyNetworks() {
+		if n.Contains(ip) {
+			return true
 		}
 	}
+	return false
+}
 
-	// Check X-Real-Ip header
-	xri := r.Header.Get("X-Real-Ip")
-	if xri != "" {
-		return xri
-	}
-
-	// Fall back to RemoteAddr
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+func remoteHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
-	return ip
+	return host
 }
 
-// formatDurationSeconds formats a duration as seconds for Retry-After header
-func formatDurationSeconds(d time.Duration) string {
-	return string(rune(int(d.Seconds())))
+func remoteIP(r *http.Request) net.IP {
+	return net.ParseIP(remoteHost(r))
+}
+
+// getClientIP extracts the client IP from the request. Forwarding headers are
+// honored only from a trusted peer, and X-Forwarded-For is walked right to
+// left so a client-supplied prefix cannot spoof the address. Untrusted peers
+// always resolve to their own RemoteAddr.
+func getClientIP(r *http.Request) string {
+	if !isTrustedProxyPeer(remoteIP(r)) {
+		return remoteHost(r)
+	}
+
+	// Join every header line: a proxy may append its own line instead of
+	// extending the client's, and only the last value is the proxy's.
+	if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); strings.TrimSpace(xff) != "" {
+		ips := strings.Split(xff, ",")
+		for i := len(ips) - 1; i >= 0; i-- {
+			candidate := strings.TrimSpace(ips[i])
+			if candidate == "" {
+				continue
+			}
+			ip := net.ParseIP(candidate)
+			if ip == nil {
+				// Azure Application Gateway and IIS ARR write ip:port or
+				// [v6]:port hops.
+				if host, _, err := net.SplitHostPort(candidate); err == nil {
+					candidate = host
+					ip = net.ParseIP(candidate)
+				}
+			}
+			if ip == nil {
+				// An unparseable hop makes everything to its left suspect.
+				return remoteHost(r)
+			}
+			if isTrustedProxyPeer(ip) {
+				continue
+			}
+			return candidate
+		}
+		// Every hop was a trusted proxy; fall back to the direct peer.
+		return remoteHost(r)
+	}
+
+	// X-Real-Ip is set, not appended, so more than one value is ambiguous.
+	if xri := r.Header.Values("X-Real-Ip"); len(xri) == 1 {
+		if v := strings.TrimSpace(xri[0]); net.ParseIP(v) != nil {
+			return v
+		}
+	}
+
+	return remoteHost(r)
 }
 
 // IPWhitelistMiddleware creates a middleware that restricts access by IP

@@ -169,6 +169,8 @@ type agySession struct {
 	// csrfToken is the token agy was launched with. Its language server
 	// rejects Connect-RPC calls without it (missing CSRF token, HTTP 401).
 	csrfToken string
+	waitDone  chan struct{}
+	stopOnce  sync.Once
 }
 
 // AntigravityCLIRunner manages a bounded warm agy process so onWatch can read
@@ -407,7 +409,14 @@ func (r *AntigravityCLIRunner) launch(binPath string) (*agySession, error) {
 	outBuf := newAgyOutputBuffer(8192)
 	go r.drainPTY(p, outBuf, cmd.Process.Pid)
 	r.logger.Debug("launched managed agy", "pid", cmd.Process.Pid, "path", binPath)
-	return &agySession{pty: p, cmd: cmd, output: outBuf, csrfToken: token}, nil
+	sess := &agySession{pty: p, cmd: cmd, output: outBuf, csrfToken: token, waitDone: make(chan struct{})}
+	// Exactly one waiter reaps every started child, including natural exits
+	// before readiness. Teardown waits for it rather than calling Wait twice.
+	go func() {
+		_ = cmd.Wait()
+		close(sess.waitDone)
+	}()
+	return sess, nil
 }
 
 // drainPTY reads PTY output, writes to outBuf, and logs if agy requires interactive authentication.
@@ -468,6 +477,8 @@ func (r *AntigravityCLIRunner) awaitReady(ctx context.Context, sess *agySession)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-sess.waitDone:
+			return nil, ErrAgyNotReady
 		case <-time.After(agyReadinessPoll):
 		}
 	}
@@ -569,14 +580,21 @@ func (r *AntigravityCLIRunner) killSession(sess *agySession) {
 	if sess == nil {
 		return
 	}
-	if sess.cmd != nil && sess.cmd.Process != nil {
-		killAgyTree(sess.cmd.Process)
-	}
-	if sess.pty != nil {
-		_ = sess.pty.Close()
-	}
-	if sess.cmd != nil && sess.cmd.Process != nil {
-		// Killing alone leaves a zombie; collect it before releasing the slot.
-		_ = sess.cmd.Wait()
-	}
+	sess.stopOnce.Do(func() {
+		exited := false
+		select {
+		case <-sess.waitDone:
+			exited = true
+		default:
+		}
+		if sess.cmd != nil && sess.cmd.Process != nil {
+			killAgyTree(sess.cmd.Process, exited)
+		}
+		if sess.pty != nil {
+			_ = sess.pty.Close()
+		}
+		if sess.waitDone != nil {
+			<-sess.waitDone
+		}
+	})
 }

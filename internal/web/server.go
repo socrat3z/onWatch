@@ -95,6 +95,7 @@ func NewServer(port int, handler *Handler, logger *slog.Logger, username, passwo
 	mux.HandleFunc(p("/api/codex/profiles"), handler.CodexProfiles)
 	mux.HandleFunc(p("/api/codex/usage"), handler.CodexUsage)
 	mux.HandleFunc(p("/api/codex/accounts/usage"), handler.CodexAccountsUsage)
+	mux.HandleFunc(p("/api/anthropic/accounts"), handler.AnthropicAccounts)
 	mux.HandleFunc(p("/api/minimax/current"), handler.currentMiniMax)
 	mux.HandleFunc(p("/api/minimax/history"), handler.historyMiniMax)
 	mux.HandleFunc(p("/api/minimax/cycles"), handler.cyclesMiniMax)
@@ -302,9 +303,9 @@ func securityHeadersMiddleware(next http.Handler, bp string) http.Handler {
 		// Content Security Policy
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'self'; "+
-				"script-src 'self' cdn.jsdelivr.net; "+
-				"style-src 'self' 'unsafe-inline' fonts.googleapis.com; "+
-				"font-src 'self' fonts.gstatic.com; "+
+				"script-src 'self'; "+
+				"style-src 'self' 'unsafe-inline'; "+
+				"font-src 'self'; "+
 				"img-src 'self' data:; "+
 				"connect-src 'self'; "+
 				"worker-src 'self'")

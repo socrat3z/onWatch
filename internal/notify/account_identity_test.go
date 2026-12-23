@@ -78,16 +78,16 @@ func TestAlertBodiesNameTheAccountAlias(t *testing.T) {
 	defer s.Close()
 	engine := newTestEngine(t, s)
 
-	account, err := s.CreateOrRestoreProviderAccount("anthropic", "work")
+	account, err := s.CreateOrRestoreProviderAccount("antigravity", "work")
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}
-	if err := s.UpdateProviderAccountAlias("anthropic", account.ID, "Work laptop"); err != nil {
+	if err := s.UpdateProviderAccountAlias("antigravity", account.ID, "Work laptop"); err != nil {
 		t.Fatalf("UpdateProviderAccountAlias: %v", err)
 	}
 	id := fmt.Sprintf("%d", account.ID)
 
-	quotaBody := engine.buildBody(QuotaStatus{Provider: "anthropic", QuotaKey: "5h", AccountID: id, Utilization: 96}, "critical")
+	quotaBody := engine.buildBody(QuotaStatus{Provider: "antigravity", QuotaKey: "5h", AccountID: id, Utilization: 96}, "critical")
 	if !strings.Contains(quotaBody, "Account: Work laptop") {
 		t.Fatalf("quota alert must name the alias, got:\n%s", quotaBody)
 	}
@@ -95,7 +95,7 @@ func TestAlertBodiesNameTheAccountAlias(t *testing.T) {
 		t.Fatalf("quota alert must not print a raw row ID, got:\n%s", quotaBody)
 	}
 
-	authBody := engine.buildAuthErrorBody(AuthErrorAlert{Provider: "anthropic", Title: "Token expired", Message: "re-login", AccountID: id})
+	authBody := engine.buildAuthErrorBody(AuthErrorAlert{Provider: "antigravity", Title: "Token expired", Message: "re-login", AccountID: id})
 	if !strings.Contains(authBody, "Account: Work laptop") {
 		t.Fatalf("auth alert must name the alias, got:\n%s", authBody)
 	}

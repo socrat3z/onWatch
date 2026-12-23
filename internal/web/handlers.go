@@ -831,21 +831,21 @@ func NewHandler(store *store.Store, tracker *tracker.Tracker, logger *slog.Logge
 	}
 
 	// Parse dashboard template (layout + dashboard)
-	dashboardTmpl, err := template.New("").Funcs(recoveryTemplateFuncs).Funcs(peakHoursTemplateFuncs).ParseFS(templatesFS, "templates/layout.html", "templates/dashboard.html")
+	dashboardTmpl, err := template.New("").Funcs(recoveryTemplateFuncs).Funcs(peakHoursTemplateFuncs).Funcs(assetTemplateFuncs).ParseFS(templatesFS, "templates/layout.html", "templates/dashboard.html")
 	if err != nil {
 		logger.Error("failed to parse dashboard template", "error", err)
 		dashboardTmpl = template.New("empty")
 	}
 
 	// Parse login template (layout + login)
-	loginTmpl, err := template.New("").Funcs(recoveryTemplateFuncs).Funcs(peakHoursTemplateFuncs).ParseFS(templatesFS, "templates/layout.html", "templates/login.html")
+	loginTmpl, err := template.New("").Funcs(recoveryTemplateFuncs).Funcs(peakHoursTemplateFuncs).Funcs(assetTemplateFuncs).ParseFS(templatesFS, "templates/layout.html", "templates/login.html")
 	if err != nil {
 		logger.Error("failed to parse login template", "error", err)
 		loginTmpl = template.New("empty")
 	}
 
 	// Parse settings template (layout + settings)
-	settingsTmpl, err := template.New("").Funcs(recoveryTemplateFuncs).Funcs(peakHoursTemplateFuncs).ParseFS(templatesFS, "templates/layout.html", "templates/settings.html")
+	settingsTmpl, err := template.New("").Funcs(recoveryTemplateFuncs).Funcs(peakHoursTemplateFuncs).Funcs(assetTemplateFuncs).ParseFS(templatesFS, "templates/layout.html", "templates/settings.html")
 	if err != nil {
 		logger.Error("failed to parse settings template", "error", err)
 		settingsTmpl = template.New("empty")
@@ -1158,6 +1158,21 @@ func formatDuration(d time.Duration) string {
 	}
 }
 
+// putResetCountdown sets timeUntilReset and timeUntilResetSeconds for a reset
+// that is until away. A reset already in the past, from a snapshot taken
+// before it, reads as "reset due" with resetElapsed set, not as a negative
+// countdown that says "Resetting..." until the next poll (#147).
+func putResetCountdown(m map[string]interface{}, until time.Duration) {
+	if until <= 0 {
+		m["timeUntilReset"] = "reset due"
+		m["timeUntilResetSeconds"] = int64(0)
+		m["resetElapsed"] = true
+		return
+	}
+	m["timeUntilReset"] = formatDuration(until)
+	m["timeUntilResetSeconds"] = int64(until.Seconds())
+}
+
 // getProviderFromRequest extracts and validates the provider from the request
 func (h *Handler) getProviderFromRequest(r *http.Request) (string, error) {
 	if h.config == nil {
@@ -1349,7 +1364,7 @@ func (h *Handler) isProviderConfigured(provider string) bool {
 func (h *Handler) providerConfiguredFromConfig(provider string) (configured, needsDetect bool) {
 	switch provider {
 	case "anthropic":
-		return strings.TrimSpace(h.config.AnthropicToken) != "", true
+		return strings.TrimSpace(h.config.AnthropicToken) != "" || h.config.AnthropicHasAccounts, true
 	case "synthetic":
 		return strings.TrimSpace(h.config.SyntheticAPIKey) != "", false
 	case "zai":
@@ -1739,6 +1754,13 @@ func applyProviderConfig(dst, src *config.Config) {
 	dst.KimiEnabled = src.KimiEnabled
 	dst.ZaiRegion = src.ZaiRegion
 	dst.MiniMaxRegion = src.MiniMaxRegion
+	// Auto-start toggles with nothing saved in the dashboard follow .env.
+	// Like every .env value, a reload picks up one that was not set when the
+	// daemon started; changing one already loaded needs a restart, because
+	// .env never overrides a variable already in the environment.
+	dst.AnthropicAutoStart5h = src.AnthropicAutoStart5h
+	dst.CodexAutoStart5h = src.CodexAutoStart5h
+	dst.CodexAutoStart7d = src.CodexAutoStart7d
 }
 
 // providerSecretKeys lists the provider_settings field names that contain
@@ -1785,9 +1807,10 @@ var providerEnumFields = map[string]map[string][]string{
 		"auto_start_7d": {"off", "on"},
 	},
 	"anthropic": {
-		"display_mode": {"usage", "available"},
-		"source":       {"auto", "statusline", "api"},
-		"cc_detection": {"on", "off"},
+		"display_mode":  {"usage", "available"},
+		"source":        {"auto", "statusline", "api"},
+		"cc_detection":  {"on", "off"},
+		"auto_start_5h": {"off", "on"},
 	},
 	"copilot": {
 		"display_mode": {"usage", "available"},
@@ -3058,11 +3081,6 @@ func (h *Handler) buildGrokInsights(hidden map[string]bool) insightsResponse {
 	}
 	latest := h.latestGrokSnapshot()
 	if latest == nil || len(latest.Quotas) == 0 {
-		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "info",
-			Title: "Getting Started",
-			Desc:  "Keep onWatch running to collect Grok usage data. Insights appear after a few snapshots.",
-		})
 		return resp
 	}
 
@@ -3100,32 +3118,44 @@ func (h *Handler) buildGrokInsights(hidden map[string]bool) insightsResponse {
 		}
 	}
 
-	// Forecast / threshold insights
-	if primary.Utilization >= 90 && !hidden["high_usage"] {
-		resp.Insights = append(resp.Insights, insightItem{
-			Type: "warning", Severity: "high",
-			Title: "High Credit Usage",
-			Desc:  fmt.Sprintf("Grok credits are at %.1f%% for the current cycle.", primary.Utilization),
-		})
+	// Forecast / threshold insights. Severities use the frontend's insight
+	// classes (positive, info, warning, negative), and every card carries a
+	// metric so it never renders as a bare title.
+	if primary.Utilization >= 90 {
+		if !hidden["high_usage"] {
+			resp.Insights = append(resp.Insights, insightItem{
+				Key: "high_usage", Type: "warning", Severity: "negative",
+				Title:  "High Credit Usage",
+				Metric: fmt.Sprintf("%.1f%%", primary.Utilization), Sublabel: "of credits used",
+				Desc: fmt.Sprintf("Grok credits are at %.1f%% for the current cycle.", primary.Utilization),
+			})
+		}
 	} else if primary.Utilization >= 75 && !hidden["moderate_usage"] {
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "medium",
-			Title: "Moderate Credit Usage",
-			Desc:  fmt.Sprintf("Grok credits are at %.1f%% for the current cycle.", primary.Utilization),
+			Key: "moderate_usage", Type: "info", Severity: "warning",
+			Title:  "Moderate Credit Usage",
+			Metric: fmt.Sprintf("%.1f%%", primary.Utilization), Sublabel: "of credits used",
+			Desc: fmt.Sprintf("Grok credits are at %.1f%% for the current cycle.", primary.Utilization),
 		})
 	}
 	if sum != nil && sum.ProjectedUtil > 100 && sum.TimeUntilReset > 0 && !hidden["projected"] {
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "warning", Severity: "high",
-			Title: "Projected to Exhaust",
-			Desc:  fmt.Sprintf("At the current rate, Grok credits may reach 100%% before the reset in %s.", formatDuration(sum.TimeUntilReset)),
+			Key: "projected", Type: "warning", Severity: "negative",
+			Title:  "Projected to Exhaust",
+			Metric: fmt.Sprintf("%.0f%%", sum.ProjectedUtil), Sublabel: "projected at reset",
+			Desc: fmt.Sprintf("At the current rate, Grok credits may reach 100%% before the reset in %s.", formatDuration(sum.TimeUntilReset)),
 		})
 	}
 	if primary.ResetsAt != nil && !hidden["resets_at"] {
+		metric, sublabel := primary.ResetsAt.Format("Jan 2, 15:04 MST"), "reset time"
+		if until := time.Until(*primary.ResetsAt); until > 0 {
+			metric, sublabel = formatDuration(until), "until reset"
+		}
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "info",
-			Title: "Next Reset",
-			Desc:  fmt.Sprintf("The current Grok credit cycle resets at %s.", primary.ResetsAt.Format("Jan 2, 15:04 MST")),
+			Key: "resets_at", Type: "info", Severity: "info",
+			Title:  "Next Reset",
+			Metric: metric, Sublabel: sublabel,
+			Desc: fmt.Sprintf("The current Grok credit cycle resets at %s.", primary.ResetsAt.Format("Jan 2, 15:04 MST")),
 		})
 	}
 	return resp
@@ -4129,7 +4159,7 @@ func (h *Handler) historyBoth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.config.HasProvider("ollama") && providerTelemetryEnabled(visibility, "ollama") && h.store != nil {
-		snapshots, err := h.store.QueryOllamaRange(start, now, 200)
+		snapshots, err := h.store.QueryOllamaRangeSampled(start, now)
 		if err != nil {
 			historyErrors["ollama"] = "history read failed"
 		} else {
@@ -4410,6 +4440,7 @@ func (h *Handler) buildOpenRouterCurrentOK() (response map[string]interface{}, r
 
 		if latest != nil {
 			hasData = true
+			response["hasData"] = true
 			response["capturedAt"] = latest.CapturedAt.Format(time.RFC3339)
 			response["snapshotAt"] = latest.CapturedAt.Format(time.RFC3339)
 			response["snapshotAvailable"] = true
@@ -4715,7 +4746,7 @@ func (h *Handler) buildOpenRouterInsights(hidden map[string]bool) insightsRespon
 	// Insights
 	if latest.IsFreeTier && !hidden["free_tier"] {
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "info",
+			Key: "free_tier", Type: "info", Severity: "info",
 			Title: "Free Tier",
 			Desc:  "You're on the OpenRouter free tier. Some models may have limited access.",
 		})
@@ -4723,17 +4754,21 @@ func (h *Handler) buildOpenRouterInsights(hidden map[string]bool) insightsRespon
 
 	if latest.Limit != nil && *latest.Limit > 0 {
 		pct := (latest.Usage / *latest.Limit) * 100
-		if pct >= 90 && !hidden["high_usage"] {
-			resp.Insights = append(resp.Insights, insightItem{
-				Type: "warning", Severity: "high",
-				Title: "High Credit Usage",
-				Desc:  fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
-			})
+		if pct >= 90 {
+			if !hidden["high_usage"] {
+				resp.Insights = append(resp.Insights, insightItem{
+					Key: "high_usage", Type: "warning", Severity: "negative",
+					Title:  "High Credit Usage",
+					Metric: fmt.Sprintf("%.1f%%", pct), Sublabel: "of credit limit used",
+					Desc: fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
+				})
+			}
 		} else if pct >= 75 && !hidden["moderate_usage"] {
 			resp.Insights = append(resp.Insights, insightItem{
-				Type: "info", Severity: "medium",
-				Title: "Moderate Credit Usage",
-				Desc:  fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
+				Key: "moderate_usage", Type: "info", Severity: "warning",
+				Title:  "Moderate Credit Usage",
+				Metric: fmt.Sprintf("%.1f%%", pct), Sublabel: "of credit limit used",
+				Desc: fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
 			})
 		}
 	}
@@ -6772,9 +6807,61 @@ func (h *Handler) buildZaiInsights(hidden map[string]bool) insightsResponse {
 
 // ── Anthropic Provider Handlers ──
 
+// anthropicAccountParam reads ?account= for Anthropic endpoints. 0 (absent or
+// invalid) means the System default account. An id that is not an Anthropic
+// account simply has no Anthropic rows.
+func anthropicAccountParam(r *http.Request) int64 {
+	if r == nil {
+		return 0
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("account"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+// anthropicRequestAccount is the account an Anthropic endpoint describes:
+// ?account= when given, else the primary account (see anthropicPrimaryAccount).
+func (h *Handler) anthropicRequestAccount(r *http.Request) int64 {
+	if id := anthropicAccountParam(r); id > 0 {
+		return id
+	}
+	return h.anthropicResolveAccount(h.anthropicPrimaryAccount())
+}
+
+// anthropicTrackerFor returns the tracker that summarizes an account. Summaries
+// only read the store, so a non-default account gets a fresh tracker bound to
+// it. nil when tracking is off.
+//
+// The tracker is always bound to one concrete account, even for the System
+// default: the live default tracker follows a /login switch, and a response
+// must not describe one account at the start and another at the end.
+func (h *Handler) anthropicTrackerFor(account int64) *tracker.AnthropicTracker {
+	if h.anthropicTracker == nil || h.store == nil {
+		return nil
+	}
+	return tracker.NewAnthropicTrackerForAccount(h.store, h.logger, h.anthropicResolveAccount(account))
+}
+
+// anthropicResolveAccount turns 0 (no account asked for) into the concrete
+// account shown where one fits: the System default, or the first profile
+// account when there is no System default login (see anthropicPrimaryAccount).
+// One response then reads one account throughout.
+func (h *Handler) anthropicResolveAccount(account int64) int64 {
+	if account <= 0 {
+		account = h.anthropicPrimaryAccount()
+	}
+	if account <= 0 && h.store != nil {
+		return h.store.AnthropicDefaultAccountID()
+	}
+	return account
+}
+
 // currentAnthropic returns Anthropic quota status.
 func (h *Handler) currentAnthropic(w http.ResponseWriter, r *http.Request) {
-	respondJSON(w, http.StatusOK, h.buildAnthropicCurrent())
+	response, _, _ := h.buildAnthropicCurrentForAccountOK(h.anthropicRequestAccount(r))
+	respondJSON(w, http.StatusOK, response)
 }
 
 // buildAnthropicCurrent builds the Anthropic current quota response map.
@@ -6786,9 +6873,37 @@ func (h *Handler) buildAnthropicCurrent() map[string]interface{} {
 }
 
 // buildAnthropicCurrentOK is buildAnthropicCurrent with an explicit storage
-// outcome. The builder prefers the per-quota merge and falls back to the single
-// latest snapshot, so only a failure of both reads is a storage failure.
+// outcome, for the System default account, or for the first profile account
+// when there is no System default login to show.
 func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, readOK bool, hasData bool) {
+	return h.buildAnthropicCurrentForAccountOK(h.anthropicPrimaryAccount())
+}
+
+// anthropicPrimaryAccount is the account shown where only one Anthropic
+// account fits (the All view): the System default (0), unless it is not
+// offered at all (see anthropicActiveAccounts), then the first account that is.
+func (h *Handler) anthropicPrimaryAccount() int64 {
+	if h.store == nil || h.config == nil {
+		return 0
+	}
+	h.config.ReadLock()
+	hasDefaultToken := strings.TrimSpace(h.config.AnthropicToken) != ""
+	h.config.ReadUnlock()
+	if hasDefaultToken {
+		return 0
+	}
+	accounts, err := h.anthropicActiveAccounts()
+	if err != nil || len(accounts) == 0 || accounts[0].IsDefault {
+		return 0
+	}
+	return accounts[0].ID
+}
+
+// buildAnthropicCurrentForAccountOK builds one account's current quotas. The
+// builder prefers the per-quota merge and falls back to the single latest
+// snapshot, so only a failure of both reads is a storage failure.
+func (h *Handler) buildAnthropicCurrentForAccountOK(account int64) (response map[string]interface{}, readOK bool, hasData bool) {
+	account = h.anthropicResolveAccount(account)
 	now := time.Now().UTC()
 	response = map[string]interface{}{
 		"capturedAt": now.Format(time.RFC3339),
@@ -6802,11 +6917,11 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 	// Get per-quota latest values (merges statusline + API snapshots).
 	// This ensures we show Sonnet/extra_usage from older API polls alongside
 	// fresh five_hour/seven_day from statusline.
-	latestPerQuota, err := h.store.QueryAnthropicLatestPerQuota()
+	latestPerQuota, err := h.store.QueryAnthropicLatestPerQuotaForAccount(account)
 	if err != nil {
 		h.logger.Error("failed to query latest per-quota Anthropic data", "error", err)
 		// Fall back to single-snapshot approach
-		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response)
+		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response, account)
 		if !snapOK {
 			return response, false, false
 		}
@@ -6816,7 +6931,7 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 	if len(latestPerQuota) == 0 {
 		// The per-quota table is empty; the single-snapshot read can still hold
 		// an older API poll, and its outcome decides success.
-		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response)
+		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response, account)
 		if !snapOK {
 			return response, false, false
 		}
@@ -6846,7 +6961,12 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 	// Initialise so an empty result serialises as [] like the public builder
 	// always did, not null.
 	quotas := make([]map[string]interface{}, 0, len(latestPerQuota))
+	tr := h.anthropicTrackerFor(account)
+	idle := h.anthropicIdleQuotas(account)
 	for _, q := range latestPerQuota {
+		if idle[q.Name] {
+			continue
+		}
 		age := now.Sub(q.CapturedAt)
 		qMap := map[string]interface{}{
 			"name":          q.Name,
@@ -6865,8 +6985,8 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 			qMap["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
 		}
 		// Enrich with tracker data
-		if h.anthropicTracker != nil {
-			if summary, err := h.anthropicTracker.UsageSummary(q.Name); err == nil && summary != nil {
+		if tr != nil {
+			if summary, err := tr.UsageSummary(q.Name); err == nil && summary != nil {
 				qMap["currentRate"] = summary.CurrentRate
 				qMap["projectedUtil"] = summary.ProjectedUtil
 			}
@@ -6881,14 +7001,14 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 // buildAnthropicCurrentFallback uses the single latest snapshot when per-quota
 // merge fails. This preserves the original behavior as a safety net.
 func (h *Handler) buildAnthropicCurrentFallback(response map[string]interface{}) map[string]interface{} {
-	response, _, _ = h.buildAnthropicCurrentFallbackOK(response)
+	response, _, _ = h.buildAnthropicCurrentFallbackOK(response, 0)
 	return response
 }
 
 // buildAnthropicCurrentFallbackOK is buildAnthropicCurrentFallback with an
-// explicit storage outcome.
-func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{}) (result map[string]interface{}, readOK bool, hasData bool) {
-	latest, err := h.store.QueryLatestAnthropic()
+// explicit storage outcome, for one account (0 = System default).
+func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{}, account int64) (result map[string]interface{}, readOK bool, hasData bool) {
+	latest, err := h.store.QueryLatestAnthropicForAccount(account)
 	if err != nil {
 		return response, false, false
 	}
@@ -6913,6 +7033,7 @@ func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{
 	// public builder always did.
 	quotas := make([]map[string]interface{}, 0, len(orderedQuotas))
 	age := now.Sub(latest.CapturedAt)
+	tr := h.anthropicTrackerFor(account)
 	for _, q := range orderedQuotas {
 		qMap := map[string]interface{}{
 			"name":          q.Name,
@@ -6930,8 +7051,8 @@ func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{
 			qMap["timeUntilReset"] = formatDuration(timeUntilReset)
 			qMap["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
 		}
-		if h.anthropicTracker != nil {
-			if summary, err := h.anthropicTracker.UsageSummary(q.Name); err == nil && summary != nil {
+		if tr != nil {
+			if summary, err := tr.UsageSummary(q.Name); err == nil && summary != nil {
 				qMap["currentRate"] = summary.CurrentRate
 				qMap["projectedUtil"] = summary.ProjectedUtil
 			}
@@ -6944,6 +7065,28 @@ func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{
 }
 
 // anthropicUtilStatus returns a status string based on utilization percentage.
+// warnIdleNearLimit turns an "Idle" forecast row into a warning when the
+// quota is nearly used up (80%, the card's Danger line; 95% is negative).
+// Idle says nothing about what is left, so on its own it reads as all clear
+// next to a card that says Danger. The row shows the usage instead, and keeps
+// the reset time it had as "idle - <sublabel>".
+func warnIdleNearLimit(item *insightItem, utilization float64) {
+	if utilization < 80 {
+		return
+	}
+	item.Severity = "warning"
+	if utilization >= 95 {
+		item.Severity = "negative"
+	}
+	item.Metric = fmt.Sprintf("%.0f%% used", utilization)
+	if item.Sublabel != "" {
+		item.Sublabel = "idle - " + item.Sublabel
+	} else {
+		item.Sublabel = "idle"
+	}
+	item.Desc = fmt.Sprintf("No consumption detected recently, but %.0f%% is already used, so little is left until the reset.", utilization)
+}
+
 func anthropicUtilStatus(util float64) string {
 	switch {
 	case util >= 95:
@@ -6994,7 +7137,8 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	start := now.Add(-duration)
-	snapshots, err := h.store.QueryAnthropicRangeSampled(start, now)
+	account := h.anthropicRequestAccount(r)
+	snapshots, err := h.store.QueryAnthropicRangeSampledForAccount(account, start, now)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic history", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query history")
@@ -7005,11 +7149,15 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 	// Track last known value for each quota so statusline snapshots (which only
 	// have five_hour + seven_day) don't chart supplementary quotas as 0.
 	lastKnown := make(map[string]float64)
+	// A per-model quota at 0% for weeks is not charted (see anthropicIdleQuotas).
+	idle := h.anthropicIdleQuotas(account)
 	response := make([]map[string]interface{}, 0, min(len(snapshots), maxChartPoints))
 	for i, snap := range snapshots {
 		// Update lastKnown for all quotas in this snapshot
 		for _, q := range snap.Quotas {
-			lastKnown[q.Name] = q.Utilization
+			if !idle[q.Name] {
+				lastKnown[q.Name] = q.Utilization
+			}
 		}
 		if step > 1 && i != 0 && i != last && i%step != 0 {
 			continue
@@ -7018,7 +7166,9 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 			"capturedAt": snap.CapturedAt.Format(time.RFC3339),
 		}
 		for _, q := range snap.Quotas {
-			entry[q.Name] = q.Utilization
+			if !idle[q.Name] {
+				entry[q.Name] = q.Utilization
+			}
 		}
 		// For quotas not in this snapshot, carry forward last known value.
 		// This prevents statusline-only snapshots from charting Sonnet/extra as 0.
@@ -7061,7 +7211,7 @@ func (h *Handler) cyclesAnthropic(w http.ResponseWriter, r *http.Request) {
 	rangeDur := parseInsightsRange(r.URL.Query().Get("range"))
 	since := time.Now().UTC().Add(-rangeDur)
 
-	points, err := h.store.QueryAnthropicUtilizationSeries(quotaName, since)
+	points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(h.anthropicRequestAccount(r), quotaName, since)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic utilization series", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query cycles")
@@ -7120,17 +7270,27 @@ func anthropicCycleToMap(cycle *store.AnthropicResetCycle) map[string]interface{
 
 // summaryAnthropic returns Anthropic usage summary.
 func (h *Handler) summaryAnthropic(w http.ResponseWriter, r *http.Request) {
-	respondJSON(w, http.StatusOK, h.buildAnthropicSummaryMap())
+	respondJSON(w, http.StatusOK, h.buildAnthropicSummaryMapForAccount(h.anthropicRequestAccount(r)))
 }
 
-// buildAnthropicSummaryMap builds the Anthropic summary response.
+// buildAnthropicSummaryMap builds the System default account's summary.
 func (h *Handler) buildAnthropicSummaryMap() map[string]interface{} {
+	return h.buildAnthropicSummaryMapForAccount(0)
+}
+
+// buildAnthropicSummaryMapForAccount builds one account's summary response.
+func (h *Handler) buildAnthropicSummaryMapForAccount(account int64) map[string]interface{} {
+	account = h.anthropicResolveAccount(account)
 	response := map[string]interface{}{}
-	if h.anthropicTracker != nil && h.store != nil {
-		latest, err := h.store.QueryLatestAnthropic()
+	if tr := h.anthropicTrackerFor(account); tr != nil && h.store != nil {
+		latest, err := h.store.QueryLatestAnthropicForAccount(account)
+		idle := h.anthropicIdleQuotas(account)
 		if err == nil && latest != nil {
 			for _, q := range latest.Quotas {
-				if summary, err := h.anthropicTracker.UsageSummary(q.Name); err == nil && summary != nil {
+				if idle[q.Name] {
+					continue
+				}
+				if summary, err := tr.UsageSummary(q.Name); err == nil && summary != nil {
 					response[q.Name] = buildAnthropicSummaryResponse(summary)
 				}
 			}
@@ -7165,18 +7325,28 @@ func buildAnthropicSummaryResponse(summary *tracker.AnthropicSummary) map[string
 // insightsAnthropic returns Anthropic deep analytics.
 func (h *Handler) insightsAnthropic(w http.ResponseWriter, r *http.Request, rangeDur time.Duration) {
 	hidden := h.getHiddenInsightKeys()
-	respondInsights(w, h.buildAnthropicInsights(hidden, rangeDur))
+	respondInsights(w, h.buildAnthropicInsightsForAccount(hidden, rangeDur, h.anthropicRequestAccount(r)))
 }
 
-// buildAnthropicInsights builds the Anthropic insights response with per-quota analytics.
+// buildAnthropicInsights builds the System default account's insights.
 func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.Duration) insightsResponse {
+	return h.buildAnthropicInsightsForAccount(hidden, rangeDur, 0)
+}
+
+// buildAnthropicInsightsForAccount builds one account's insights with
+// per-quota analytics.
+func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, rangeDur time.Duration, account int64) insightsResponse {
+	account = h.anthropicResolveAccount(account)
 	resp := insightsResponse{Stats: []insightStat{}, Insights: []insightItem{}}
 	if h.store == nil {
 		return resp
 	}
-	latest, err := h.store.QueryLatestAnthropic()
+	// The newest value of each quota, merged across statusline samples (5-hour
+	// and weekly only) and API polls, like the quota cards: a per-model card
+	// must not come and go with whichever sample arrived last.
+	latest, err := h.store.QueryAnthropicLatestPerQuotaForAccount(account)
 	markPartial(&resp.partial, err)
-	if err != nil || latest == nil {
+	if err != nil || len(latest) == 0 {
 		resp.Insights = append(resp.Insights, insightItem{
 			Type: "info", Severity: "info",
 			Title: "Getting Started",
@@ -7185,237 +7355,92 @@ func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.D
 		return resp
 	}
 
-	// Collect summaries for all quotas
-	quotaNames, _ := h.store.QueryAllAnthropicQuotaNames()
-	summaries := map[string]*tracker.AnthropicSummary{}
-	if h.anthropicTracker != nil {
-		for _, name := range quotaNames {
-			if s, err := h.anthropicTracker.UsageSummary(name); err == nil && s != nil {
-				summaries[name] = s
-			}
-		}
-	}
-
-	// Fetch completed cycles per quota and group into real billing periods
-	quotaCycles := map[string][]*store.AnthropicResetCycle{}
+	// Completed windows of the 5-hour and weekly limits, for the tiles:
+	// grouped by reset time like the windows-this-week card, and only those
+	// that were used.
 	quotaBillingCount := map[string]int{}
 	quotaBillingAvg := map[string]float64{}
-	quotaBillingPeak := map[string]float64{}
-	for _, name := range quotaNames {
-		cycles, err := h.store.QueryAnthropicCycleHistory(name, 50)
-		if err == nil && len(cycles) > 0 {
-			quotaCycles[name] = cycles
-			quotaBillingCount[name] = anthropicBillingPeriodCount(cycles)
-			quotaBillingAvg[name] = anthropicBillingPeriodAvg(cycles)
-			quotaBillingPeak[name] = anthropicBillingPeriodPeak(cycles)
+	// The last 30 days, read from at most 200 cycles: one window can be
+	// recorded many times, so 50 records could hold only a day or two.
+	since := time.Now().Add(-30 * 24 * time.Hour)
+	for _, name := range []string{"five_hour", "seven_day"} {
+		cycles, err := h.store.QueryAnthropicCycleHistoryForAccount(account, name, 200)
+		if err != nil {
+			continue
+		}
+		var sum float64
+		for _, w := range anthropicWindows(cycles, anthropicWindowLength(name)) {
+			if w.peak > 0 && !w.start.Before(since) {
+				quotaBillingCount[name]++
+				sum += w.peak
+			}
+		}
+		if n := quotaBillingCount[name]; n > 0 {
+			quotaBillingAvg[name] = sum / float64(n)
 		}
 	}
 
-	// ═══ Stats Cards ═══
-	// Show avg window utilization per quota (current % already shown in KPI cards)
-	for _, q := range latest.Quotas {
-		if avg, ok := quotaBillingAvg[q.Name]; ok && quotaBillingCount[q.Name] > 0 {
-			count := quotaBillingCount[q.Name]
-			periodWord := "window"
+	idle := h.anthropicIdleQuotas(account)
+	byName := map[string]api.AnthropicQuota{}
+	for _, q := range latest {
+		if !idle[q.Name] {
+			byName[q.Name] = api.AnthropicQuota{Name: q.Name, Utilization: q.Utilization, ResetsAt: q.ResetsAt}
+		}
+	}
+
+	// ═══ Tiles: what a typical window and week look like ═══
+	for _, tile := range []struct{ name, typical, now, unit string }{
+		{"five_hour", "Typical 5-hour window", "5-hour window now", "window"},
+		{"seven_day", "Typical week", "This week so far", "week"},
+	} {
+		q, ok := byName[tile.name]
+		if !ok {
+			continue
+		}
+		if count := quotaBillingCount[tile.name]; count > 0 {
+			unit := tile.unit
 			if count > 1 {
-				periodWord = "windows"
+				unit += "s"
 			}
 			resp.Stats = append(resp.Stats, insightStat{
-				Value:    fmt.Sprintf("%.0f%%", avg),
-				Label:    fmt.Sprintf("Avg %s", api.AnthropicDisplayName(q.Name)),
-				Sublabel: fmt.Sprintf("across %d %s", count, periodWord),
+				Value:    fmt.Sprintf("%.0f%%", quotaBillingAvg[tile.name]),
+				Label:    tile.typical,
+				Sublabel: fmt.Sprintf("avg of %d %s", count, unit),
 			})
 		} else {
-			// No completed cycles yet - show current with "Now" label
-			resp.Stats = append(resp.Stats, insightStat{
-				Value: fmt.Sprintf("%.0f%%", q.Utilization),
-				Label: fmt.Sprintf("%s (now)", api.AnthropicDisplayName(q.Name)),
-			})
+			resp.Stats = append(resp.Stats, insightStat{Value: fmt.Sprintf("%.0f%%", q.Utilization), Label: tile.now})
 		}
 	}
 
-	// ═══ Deep Insights ═══
-
-	// Collect rates for cross-quota analysis
-	quotaRates := map[string]anthropicQuotaRate{}
-
-	// 1. Burn Rate & Forecast per quota (replaces redundant current_* cards)
-	for _, q := range latest.Quotas {
-		key := fmt.Sprintf("forecast_%s", q.Name)
-		if hidden[key] {
-			continue
+	// ═══ Cards, always in this order ═══
+	// 1-2. Where the 5-hour window and the week are heading.
+	for _, name := range []string{"five_hour", "seven_day"} {
+		if q, ok := byName[name]; ok && !hidden["forecast_"+name] {
+			resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q))
 		}
-		s := summaries[q.Name]
-		rate := h.computeAnthropicRate(q.Name, q.Utilization, s)
-		quotaRates[q.Name] = rate
-
-		var item insightItem
-		item.Key = key
-		item.Title = api.AnthropicDisplayName(q.Name)
-
-		// Build reset time string (reused across scenarios)
-		resetStr := ""
-		if s != nil && s.ResetsAt != nil {
-			resetStr = formatDuration(s.TimeUntilReset)
-		}
-
-		if !rate.HasRate {
-			// Insufficient data - show analyzing state with preview
-			item.Type = "factual"
-			item.Severity = "info"
-			item.Metric = "Analyzing..."
-			item.Sublabel = "burn rate & forecast"
-			item.Desc = fmt.Sprintf("Collecting usage patterns to calculate burn rate and exhaustion forecasts. Currently at %.0f%%. This typically requires ~10 minutes of data.", q.Utilization)
-		} else if rate.Rate < 0.01 {
-			// Idle - truly zero consumption
-			item.Type = "factual"
-			item.Severity = "info"
-			item.Metric = "Idle"
-			if resetStr != "" {
-				item.Sublabel = fmt.Sprintf("resets in %s", resetStr)
-			} else {
-				item.Sublabel = "no activity"
-			}
-			item.Desc = fmt.Sprintf("No consumption detected recently. Currently at %.0f%%.", q.Utilization)
-		} else if rate.ExhaustsFirst {
-			// Exhausts before reset - danger
-			item.Type = "recommendation"
-			item.Severity = "negative"
-			item.Metric = fmt.Sprintf("%.1f%%/hr", rate.Rate)
-			exhaustStr := formatDuration(rate.TimeToExhaust)
-			item.Sublabel = fmt.Sprintf("exhausts in %s", exhaustStr)
-			desc := fmt.Sprintf("At this rate, quota exhausts in %s.", exhaustStr)
-			if resetStr != "" {
-				desc += fmt.Sprintf(" Resets in %s. May hit limit before reset.", resetStr)
-			}
-			item.Desc = desc
-		} else if rate.ProjectedPct > 80 {
-			// High projected usage at reset - warning
-			item.Type = "recommendation"
-			item.Severity = "warning"
-			item.Metric = fmt.Sprintf("%.1f%%/hr", rate.Rate)
-			if resetStr != "" {
-				item.Sublabel = fmt.Sprintf("~%.0f%% at reset in %s", rate.ProjectedPct, resetStr)
-			} else {
-				item.Sublabel = fmt.Sprintf("projected ~%.0f%%", rate.ProjectedPct)
-			}
-			item.Desc = fmt.Sprintf("Consuming at %.1f%%/hr. Projected ~%.0f%% at reset.", rate.Rate, rate.ProjectedPct)
-		} else {
-			// Safe - comfortable headroom
-			item.Type = "factual"
-			item.Severity = "positive"
-			item.Metric = fmt.Sprintf("%.1f%%/hr", rate.Rate)
-			if resetStr != "" {
-				item.Sublabel = fmt.Sprintf("resets in %s", resetStr)
-			} else {
-				item.Sublabel = "comfortable headroom"
-			}
-			item.Desc = fmt.Sprintf("Consuming at %.1f%%/hr with comfortable headroom.", rate.Rate)
-		}
-
-		resp.Insights = append(resp.Insights, item)
 	}
-
-	// 2. Variance (per quota, ≥3 real billing periods)
-	for _, name := range quotaNames {
-		count := quotaBillingCount[name]
-		avg := quotaBillingAvg[name]
-		peak := quotaBillingPeak[name]
-		if count < 3 || avg <= 1 {
-			continue
+	// 3. How the 5-hour limit has been used this week.
+	if !hidden["windows_this_week"] {
+		if item, ok := h.anthropicWindowsThisWeek(account, byName); ok {
+			resp.Insights = append(resp.Insights, item)
 		}
-		key := fmt.Sprintf("variance_%s", name)
-		if hidden[key] {
-			continue
-		}
-		diff := ((peak - avg) / avg) * 100
-		var item insightItem
-		switch {
-		case diff > 50:
-			item = insightItem{Key: key, Type: "factual", Severity: "warning",
-				Title: "High Variance", Metric: fmt.Sprintf("+%.0f%%", diff), Sublabel: api.AnthropicDisplayName(name),
-				Desc: fmt.Sprintf("Peak period %.0f%% vs average %.0f%% for %s - usage varies significantly.", peak, avg, api.AnthropicDisplayName(name)),
-			}
-		case diff > 10:
-			item = insightItem{Key: key, Type: "factual", Severity: "info",
-				Title: "Usage Spread", Metric: fmt.Sprintf("+%.0f%%", diff), Sublabel: api.AnthropicDisplayName(name),
-				Desc: fmt.Sprintf("Peak: %.0f%%, average: %.0f%% for %s - moderately consistent.", peak, avg, api.AnthropicDisplayName(name)),
-			}
-		default:
-			item = insightItem{Key: key, Type: "factual", Severity: "positive",
-				Title: "Consistent", Metric: fmt.Sprintf("~%.0f%%", avg), Sublabel: api.AnthropicDisplayName(name),
-				Desc: fmt.Sprintf("Peak (%.0f%%) close to average (%.0f%%) for %s - predictable usage.", peak, avg, api.AnthropicDisplayName(name)),
-			}
-		}
-		resp.Insights = append(resp.Insights, item)
 	}
-
-	// 3. Trend (per quota, ≥4 real billing periods)
-	for _, name := range quotaNames {
-		count := quotaBillingCount[name]
-		if count < 4 {
-			continue
+	// 4. Per-model weekly limits in use.
+	others := make([]api.AnthropicQuota, 0, len(byName))
+	for name, q := range byName {
+		if name != "five_hour" && name != "seven_day" && !hidden["forecast_"+name] {
+			others = append(others, q)
 		}
-		key := fmt.Sprintf("trend_%s", name)
-		if hidden[key] {
-			continue
-		}
-		periods := groupAnthropicBillingPeriods(quotaCycles[name])
-		mid := len(periods) / 2
-		var recentSum, olderSum float64
-		for _, p := range periods[:mid] {
-			recentSum += p.maxPeak
-		}
-		for _, p := range periods[mid:] {
-			olderSum += p.maxPeak
-		}
-		recentAvg := recentSum / float64(mid)
-		olderAvg := olderSum / float64(len(periods)-mid)
-		if olderAvg <= 0 {
-			continue
-		}
-		change := ((recentAvg - olderAvg) / olderAvg) * 100
-		var desc, sev, metric string
-		switch {
-		case change > 15:
-			metric = fmt.Sprintf("+%.0f%%", change)
-			desc = fmt.Sprintf("Recent %s periods avg %.0f%% vs earlier %.0f%% - usage is increasing.", api.AnthropicDisplayName(name), recentAvg, olderAvg)
-			sev = "warning"
-		case change < -15:
-			metric = fmt.Sprintf("%.0f%%", change)
-			desc = fmt.Sprintf("Recent %s periods avg %.0f%% vs earlier %.0f%% - usage is decreasing.", api.AnthropicDisplayName(name), recentAvg, olderAvg)
-			sev = "positive"
-		default:
-			metric = "Stable"
-			desc = fmt.Sprintf("Recent %s periods avg %.0f%% vs earlier %.0f%% - steady usage.", api.AnthropicDisplayName(name), recentAvg, olderAvg)
-			sev = "positive"
-		}
-		resp.Insights = append(resp.Insights, insightItem{
-			Key: key, Type: "trend", Severity: sev,
-			Title: "Trend", Metric: metric, Sublabel: api.AnthropicDisplayName(name),
-			Desc: desc,
-		})
 	}
-
-	// 4. Cross-quota ratio: 5-Hour vs Weekly All-Model
-	if !hidden["ratio_5h_weekly"] {
-		r5h := quotaRates["five_hour"]
-		r7d := quotaRates["seven_day"]
-		if r5h.HasRate && r7d.HasRate && r5h.Rate >= 0.01 && r7d.Rate >= 0.01 {
-			ratio := r5h.Rate / r7d.Rate
-			resp.Insights = append(resp.Insights, insightItem{
-				Key:      "ratio_5h_weekly",
-				Type:     "factual",
-				Severity: "info",
-				Title:    "5-Hour vs Weekly",
-				Metric:   fmt.Sprintf("1:%.0f", ratio),
-				Sublabel: fmt.Sprintf("1%% weekly ~ %.0f%% of 5-hr", ratio),
-				Desc: fmt.Sprintf(
-					"Every 1%% of Weekly All-Model usage costs ~%.0f%% of a single 5-Hour sprint. "+
-						"Based on current rates: 5-Hour at %.1f%%/hr, Weekly at %.1f%%/hr.",
-					ratio, r5h.Rate, r7d.Rate),
-			})
+	sort.Slice(others, func(i, j int) bool {
+		left, right := anthropicQuotaDisplayOrder(others[i].Name), anthropicQuotaDisplayOrder(others[j].Name)
+		if left != right {
+			return left < right
 		}
+		return others[i].Name < others[j].Name
+	})
+	for _, q := range others {
+		resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q))
 	}
 
 	// If no insights at all, add a getting-started message
@@ -7430,68 +7455,281 @@ func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.D
 	return resp
 }
 
-// anthropicQuotaRate holds computed burn rate and forecast for an Anthropic quota.
-type anthropicQuotaRate struct {
-	Rate          float64       // %/hr (0 if idle)
-	HasRate       bool          // true if enough data to compute
-	TimeToExhaust time.Duration // time until 100% at current rate
-	TimeToReset   time.Duration // time until quota resets
-	ExhaustsFirst bool          // true if exhaustion < reset
-	ProjectedPct  float64       // projected % at reset time
+// anthropicIdleFor is how long a per-model quota must stay at 0% before it is
+// hidden. It shows again on first use.
+const anthropicIdleFor = 21 * 24 * time.Hour
+
+// anthropicIdleQuotas lists the account's per-model quotas that have been at
+// 0% for anthropicIdleFor. The 5-hour and weekly limits always show.
+func (h *Handler) anthropicIdleQuotas(account int64) map[string]bool {
+	if h.store == nil {
+		return nil
+	}
+	idle, err := h.store.QueryAnthropicIdleQuotasForAccount(account, anthropicIdleFor)
+	if err != nil {
+		h.logger.Warn("failed to query idle Anthropic quotas", "error", err)
+		return nil
+	}
+	delete(idle, "five_hour")
+	delete(idle, "seven_day")
+	return idle
 }
 
-// computeAnthropicRate computes burn rate from recent snapshots, falling back to tracker summary.
-func (h *Handler) computeAnthropicRate(quotaName string, currentUtil float64, summary *tracker.AnthropicSummary) anthropicQuotaRate {
-	var result anthropicQuotaRate
+// anthropicWindowLength is how long one window of a quota lasts, 0 if unknown.
+func anthropicWindowLength(name string) time.Duration {
+	switch {
+	case name == "five_hour":
+		return 5 * time.Hour
+	case strings.HasPrefix(name, "seven_day"):
+		return 7 * 24 * time.Hour
+	}
+	return 0
+}
 
-	// Fill reset time from summary
-	if summary != nil && summary.ResetsAt != nil {
-		result.TimeToReset = time.Until(*summary.ResetsAt)
+// anthropicInsightTitle names a quota on its insight card.
+func anthropicInsightTitle(name string) string {
+	switch name {
+	case "five_hour":
+		return "5-hour window"
+	case "seven_day":
+		return "Weekly limit"
+	}
+	return api.AnthropicDisplayName(name)
+}
+
+// anthropicPaceInsight answers "will I hit this limit before it resets?".
+// For the 5-hour window the pace is the current one, from the last 30 minutes
+// of readings: a window is used in bursts, and one that has stopped ends
+// where it is. For a weekly limit it is the pace so far, the use divided by
+// the time the week has run. Each falls back to the other. The card gives
+// one outcome: when the limit is reached, or the share used at the reset.
+func (h *Handler) anthropicPaceInsight(account int64, q api.AnthropicQuota) insightItem {
+	item := insightItem{Key: "forecast_" + q.Name, Type: "factual", Severity: "info", Title: anthropicInsightTitle(q.Name)}
+	util := q.Utilization
+	var resetIn time.Duration
+	if q.ResetsAt != nil {
+		resetIn = time.Until(*q.ResetsAt)
+	}
+	if resetIn > 0 {
+		item.Sublabel = "resets in " + formatDuration(resetIn)
 	}
 
-	// Try recent snapshots (last 30 min) for a responsive burn rate
-	if h.store != nil {
-		points, err := h.store.QueryAnthropicUtilizationSeries(quotaName, time.Now().Add(-30*time.Minute))
-		if err == nil && len(points) >= 2 {
-			first := points[0]
-			last := points[len(points)-1]
-			elapsed := last.CapturedAt.Sub(first.CapturedAt)
-			if elapsed >= 5*time.Minute {
-				delta := last.Utilization - first.Utilization
-				if delta > 0 {
-					result.Rate = delta / elapsed.Hours()
-					result.HasRate = true
-				} else {
-					// Utilization didn't increase - idle
-					result.Rate = 0
-					result.HasRate = true
+	if util < 0.5 {
+		item.Metric = "Not in use"
+		item.Desc = "Nothing used in this window yet."
+		return item
+	}
+	if util >= 100 {
+		item.Type = "recommendation"
+		item.Severity = "negative"
+		item.Metric = "Limit reached"
+		item.Desc = "This limit is used up."
+		if resetIn > 0 {
+			item.Desc = fmt.Sprintf("This limit is used up. It resets in %s.", formatDuration(resetIn))
+		}
+		return item
+	}
+
+	perHour, known, current := 0.0, false, false
+	window := anthropicWindowLength(q.Name)
+	timed := window > 0 && resetIn > 0 && resetIn < window
+	soFar := func() {
+		if elapsed := window - resetIn; timed && elapsed >= window/20 {
+			perHour, known = util/elapsed.Hours(), true
+		}
+	}
+	recent := func() {
+		since := time.Now().Add(-30 * time.Minute)
+		if timed {
+			if start := q.ResetsAt.Add(-window); start.After(since) {
+				since = start // readings from the previous window say nothing about this one
+			}
+		}
+		if rate, ok := h.recentAnthropicRate(account, q.Name, since); ok {
+			perHour, known, current = rate, true, true
+		}
+	}
+	if q.Name == "five_hour" {
+		recent()
+		if !known {
+			soFar()
+		}
+	} else {
+		// Early in the window the pace so far is not meaningful yet, and a
+		// recent burst would be worse: the card shows the use so far.
+		soFar()
+		if !known && !timed {
+			recent()
+		}
+	}
+	if !known || resetIn <= 0 {
+		item.Metric = fmt.Sprintf("%.0f%% used", util)
+		item.Desc = "The pace shows once a little more of this window has passed."
+		if resetIn <= 0 {
+			item.Desc = "No reset time is reported for this limit, so there is no forecast."
+		}
+		if util >= 80 {
+			item.Severity = "warning"
+		}
+		if util >= 95 {
+			item.Severity = "negative"
+		}
+		return item
+	}
+
+	if perHour <= 0 {
+		item.Metric = fmt.Sprintf("~%.0f%% at reset", util)
+		item.Desc = fmt.Sprintf("Nothing used in the last 30 minutes. If that holds, you end this window at %.0f%%.", util)
+		if util >= 80 {
+			item.Severity = "warning"
+		}
+		return item
+	}
+	pace := fmt.Sprintf("%.1f%%/hr", perHour)
+	if resetIn > 24*time.Hour {
+		pace = fmt.Sprintf("%.0f%%/day", perHour*24)
+	}
+	paceWords := "your pace so far"
+	if current {
+		paceWords = "your current pace"
+	}
+	// Compared in hours first: a tiny pace puts the limit centuries away,
+	// past what a time.Duration can hold.
+	if hoursToLimit := (100 - util) / perHour; hoursToLimit < resetIn.Hours() {
+		toLimit := time.Duration(hoursToLimit * float64(time.Hour))
+		item.Type = "recommendation"
+		item.Severity = "negative"
+		item.Metric = "Limit in " + formatDuration(toLimit)
+		item.Desc = fmt.Sprintf("At %s (%s) you reach the limit in %s, %s before it resets.",
+			paceWords, pace, formatDuration(toLimit), formatDuration(resetIn-toLimit))
+		return item
+	}
+	atReset := util + perHour*resetIn.Hours()
+	if atReset > 80 {
+		item.Severity = "warning"
+	}
+	item.Metric = fmt.Sprintf("~%.0f%% at reset", atReset)
+	item.Desc = fmt.Sprintf("At %s (%s) you'll have used about %.0f%% when it resets.", paceWords, pace, atReset)
+	return item
+}
+
+// recentAnthropicRate is the use per hour over the readings since since: at
+// least two, five minutes apart. Readings that fall, as across a reset, give
+// no rate rather than a false "nothing used".
+func (h *Handler) recentAnthropicRate(account int64, name string, since time.Time) (float64, bool) {
+	points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(account, name, since)
+	if err != nil || len(points) < 2 {
+		return 0, false
+	}
+	first, last := points[0], points[len(points)-1]
+	elapsed := last.CapturedAt.Sub(first.CapturedAt)
+	if elapsed < 5*time.Minute {
+		return 0, false
+	}
+	delta := last.Utilization - first.Utilization
+	if delta < 0 {
+		return 0, false
+	}
+	return delta / elapsed.Hours(), true
+}
+
+// anthropicWindow is one window of a limit, however many cycles recorded it.
+type anthropicWindow struct {
+	resetsAt *time.Time
+	start    time.Time
+	peak     float64
+}
+
+// anthropicWindows groups reset cycles into the windows they belong to. A
+// window is a reset time: cycles whose reset times lie within half a window
+// of each other are one window recorded more than once, in whatever order
+// (the reported reset time can shift by minutes, and history merged from two
+// logins before they were kept apart alternates between two reset times).
+// A cycle with no reset time (older history) joins the previous such window
+// when it starts within one window length of it. Windows come out in time
+// order with the highest peak seen.
+func anthropicWindows(cycles []*store.AnthropicResetCycle, length time.Duration) []anthropicWindow {
+	sorted := append([]*store.AnthropicResetCycle(nil), cycles...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].CycleStart.Before(sorted[j].CycleStart) })
+	var windows []anthropicWindow
+	lastNoReset := -1
+next:
+	for _, c := range sorted {
+		if c.ResetsAt != nil {
+			for i := range windows {
+				w := &windows[i]
+				if w.resetsAt == nil {
+					continue
+				}
+				if gap := c.ResetsAt.Sub(*w.resetsAt); gap < length/2 && gap > -length/2 {
+					if c.PeakUtilization > w.peak {
+						w.peak = c.PeakUtilization
+					}
+					continue next
 				}
 			}
+			windows = append(windows, anthropicWindow{resetsAt: c.ResetsAt, start: c.CycleStart, peak: c.PeakUtilization})
+			continue
 		}
-	}
-
-	// Fall back to tracker's cycle-averaged rate
-	if !result.HasRate && summary != nil && summary.CurrentRate > 0 {
-		result.Rate = summary.CurrentRate
-		result.HasRate = true
-	}
-
-	// Compute derived values
-	if result.HasRate && result.Rate > 0 {
-		remaining := 100 - currentUtil
-		if remaining > 0 {
-			result.TimeToExhaust = time.Duration(remaining / result.Rate * float64(time.Hour))
-		}
-		if result.TimeToReset > 0 {
-			result.ProjectedPct = currentUtil + (result.Rate * result.TimeToReset.Hours())
-			if result.ProjectedPct > 100 {
-				result.ProjectedPct = 100
+		if lastNoReset >= 0 && c.CycleStart.Sub(windows[lastNoReset].start) < length {
+			if c.PeakUtilization > windows[lastNoReset].peak {
+				windows[lastNoReset].peak = c.PeakUtilization
 			}
-			result.ExhaustsFirst = result.TimeToExhaust > 0 && result.TimeToExhaust < result.TimeToReset
+			continue
+		}
+		windows = append(windows, anthropicWindow{start: c.CycleStart, peak: c.PeakUtilization})
+		lastNoReset = len(windows) - 1
+	}
+	return windows
+}
+
+// anthropicWindowsThisWeek counts the 5-hour windows used since the weekly
+// limit last reset, with their average and busiest use. A window is a reset
+// time: cycles whose reset times lie within half a window of each other are
+// one window recorded more than once, in whatever order (the reported reset
+// time can shift by minutes, and history merged from two logins before they
+// were kept apart alternates between two reset times).
+func (h *Handler) anthropicWindowsThisWeek(account int64, quotas map[string]api.AnthropicQuota) (insightItem, bool) {
+	week, ok := quotas["seven_day"]
+	if _, has5h := quotas["five_hour"]; !has5h || !ok || week.ResetsAt == nil {
+		return insightItem{}, false
+	}
+	weekStart := week.ResetsAt.Add(-7 * 24 * time.Hour)
+	cycles, err := h.store.QueryAnthropicCyclesSinceForAccount(account, "five_hour", weekStart)
+	if err != nil {
+		return insightItem{}, false
+	}
+	if active, err := h.store.QueryActiveAnthropicCycleForAccount(account, "five_hour"); err == nil && active != nil && !active.CycleStart.Before(weekStart) {
+		cycles = append(cycles, active)
+	}
+	windows := anthropicWindows(cycles, 5*time.Hour)
+	var used int
+	var sum, busiest float64
+	for _, w := range windows {
+		if w.peak <= 0 {
+			continue
+		}
+		used++
+		sum += w.peak
+		if w.peak > busiest {
+			busiest = w.peak
 		}
 	}
 
-	return result
+	item := insightItem{Key: "windows_this_week", Type: "factual", Severity: "info", Title: "5-hour windows this week"}
+	since := formatDuration(time.Since(weekStart))
+	if used == 0 {
+		item.Metric = "None yet"
+		item.Sublabel = "this week"
+		item.Desc = fmt.Sprintf("No 5-hour window used since your weekly limit reset %s ago.", since)
+		return item, true
+	}
+	avg := sum / float64(used)
+	item.Metric = fmt.Sprintf("%d used", used)
+	item.Sublabel = fmt.Sprintf("avg %.0f%%, busiest %.0f%%", avg, busiest)
+	item.Desc = fmt.Sprintf("Since your weekly limit reset %s ago you've used %d 5-hour windows, %.0f%% on average; the busiest reached %.0f%%.",
+		since, used, avg, busiest)
+	return item, true
 }
 
 // severityFromPercent returns a severity string based on a usage percentage
@@ -7593,75 +7831,6 @@ func billingPeriodAvg(cycles []*store.ResetCycle) float64 {
 func billingPeriodPeak(cycles []*store.ResetCycle) float64 {
 	var peak float64
 	for _, p := range groupBillingPeriods(cycles) {
-		if p.maxPeak > peak {
-			peak = p.maxPeak
-		}
-	}
-	return peak
-}
-
-// anthropicBillingPeriod represents an actual Anthropic billing period
-// (many mini-cycles from renewsAt jitter merged into one real period).
-type anthropicBillingPeriod struct {
-	start   time.Time
-	maxPeak float64 // highest PeakUtilization across mini-cycles in this period
-}
-
-// groupAnthropicBillingPeriods merges micro-cycles caused by renewsAt jitter
-// into actual billing periods. A real reset is detected when PeakUtilization
-// drops by >50% (utilization went back to ~0). Cycles expected sorted DESC.
-func groupAnthropicBillingPeriods(cycles []*store.AnthropicResetCycle) []anthropicBillingPeriod {
-	if len(cycles) == 0 {
-		return nil
-	}
-
-	// Process in chronological order (oldest first)
-	last := len(cycles) - 1
-	current := anthropicBillingPeriod{
-		start:   cycles[last].CycleStart,
-		maxPeak: cycles[last].PeakUtilization,
-	}
-
-	var periods []anthropicBillingPeriod
-	for i := last - 1; i >= 0; i-- {
-		c := cycles[i]
-		if current.maxPeak > 5 && c.PeakUtilization < current.maxPeak*0.5 {
-			// Peak dropped significantly - this is a real reset
-			periods = append(periods, current)
-			current = anthropicBillingPeriod{
-				start:   c.CycleStart,
-				maxPeak: c.PeakUtilization,
-			}
-		} else if c.PeakUtilization > current.maxPeak {
-			current.maxPeak = c.PeakUtilization
-		}
-	}
-	periods = append(periods, current)
-	return periods
-}
-
-// anthropicBillingPeriodCount returns the number of real billing periods.
-func anthropicBillingPeriodCount(cycles []*store.AnthropicResetCycle) int {
-	return len(groupAnthropicBillingPeriods(cycles))
-}
-
-// anthropicBillingPeriodAvg returns the avg peak utilization per real billing period.
-func anthropicBillingPeriodAvg(cycles []*store.AnthropicResetCycle) float64 {
-	periods := groupAnthropicBillingPeriods(cycles)
-	if len(periods) == 0 {
-		return 0
-	}
-	var total float64
-	for _, p := range periods {
-		total += p.maxPeak
-	}
-	return total / float64(len(periods))
-}
-
-// anthropicBillingPeriodPeak returns the highest peak utilization across all real billing periods.
-func anthropicBillingPeriodPeak(cycles []*store.AnthropicResetCycle) float64 {
-	var peak float64
-	for _, p := range groupAnthropicBillingPeriods(cycles) {
 		if p.maxPeak > peak {
 			peak = p.maxPeak
 		}
@@ -7791,6 +7960,23 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// .env values for provider toggles the dashboard can also set. A
+		// toggle with nothing saved follows .env, so the settings dialog must
+		// show the .env state, or saving any other field would switch it off.
+		if h.config != nil {
+			h.config.ReadLock()
+			anthropicAutoStart := h.config.AnthropicAutoStart5h
+			codexAutoStart5h, codexAutoStart7d := h.config.CodexAutoStart5h, h.config.CodexAutoStart7d
+			h.config.ReadUnlock()
+			result["provider_env_defaults"] = map[string]interface{}{
+				"anthropic": map[string]string{"auto_start_5h": onOff(anthropicAutoStart)},
+				"codex": map[string]string{
+					"auto_start_5h": onOff(codexAutoStart5h),
+					"auto_start_7d": onOff(codexAutoStart7d),
+				},
+			}
+		}
+
 		// Provider-specific settings (overrides .env)
 		provJSON, _ := h.store.GetSetting("provider_settings")
 		if provJSON != "" {
@@ -7804,6 +7990,14 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, result)
+}
+
+// onOff renders a boolean as the "on"/"off" values provider toggles use.
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }
 
 // emailRegex validates email addresses.
@@ -7940,7 +8134,12 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// If password is empty, preserve the existing password
+		// A blank password keeps the stored value byte for byte. The dashboard
+		// never receives the password, so every save that does not retype it
+		// arrives blank. The stored value is already ciphertext (bare
+		// notify.Encrypt output, with no "enc:" prefix), so it must not be
+		// encrypted again: each extra layer reached the mail server as the
+		// password ("500 5.5.2 Line too long").
 		if smtp.Password == "" {
 			existingJSON, _ := h.store.GetSetting("smtp")
 			if existingJSON != "" {
@@ -7951,10 +8150,8 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		}
-
-		// Encrypt SMTP password using admin password hash as key
-		if smtp.Password != "" && !IsEncryptedValue(smtp.Password) {
+		} else {
+			// A typed password is always plaintext: encrypt it exactly once.
 			encryptionKey := DeriveEncryptionKey(h.sessions.passwordHash, nil)
 			encryptedPass, err := notify.Encrypt(smtp.Password, encryptionKey)
 			if err != nil {
@@ -9006,7 +9203,7 @@ func (h *Handler) cycleOverviewAnthropic(w http.ResponseWriter, r *http.Request)
 	}
 
 	limit := parseCycleOverviewLimit(r)
-	rows, err := h.store.QueryAnthropicCycleOverview(groupBy, limit)
+	rows, err := h.store.QueryAnthropicCycleOverviewForAccount(h.anthropicRequestAccount(r), groupBy, limit)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic cycle overview", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query cycle overview")
@@ -11196,10 +11393,8 @@ func (h *Handler) buildMiniMaxCurrentOK(accountID int64) (response map[string]in
 			"status":       minimaxUsageStatus(quota.UsedPercent),
 		}
 		if quota.ResetAt != nil {
-			timeUntilReset := time.Until(*quota.ResetAt)
 			q["resetAt"] = quota.ResetAt.Format(time.RFC3339)
-			q["timeUntilReset"] = formatDuration(timeUntilReset)
-			q["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
+			putResetCountdown(q, time.Until(*quota.ResetAt))
 		}
 		if h.minimaxTracker != nil && summaryModelName != "" {
 			if summary, err := h.minimaxTracker.UsageSummary(summaryModelName, accountID); err == nil && summary != nil {
@@ -11226,10 +11421,8 @@ func (h *Handler) buildMiniMaxCurrentOK(accountID int64) (response map[string]in
 			"isWeekly":     true,
 		}
 		if quota.WeeklyResetAt != nil {
-			timeUntilReset := time.Until(*quota.WeeklyResetAt)
 			q["resetAt"] = quota.WeeklyResetAt.Format(time.RFC3339)
-			q["timeUntilReset"] = formatDuration(timeUntilReset)
-			q["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
+			putResetCountdown(q, time.Until(*quota.WeeklyResetAt))
 		}
 		if quota.WeeklyWindowStart != nil {
 			q["windowStart"] = quota.WeeklyWindowStart.Format(time.RFC3339)
@@ -11914,7 +12107,7 @@ func buildMiniMaxSummaryResponse(summary *tracker.MiniMaxSummary) map[string]int
 	}
 	if summary.ResetAt != nil {
 		result["resetAt"] = summary.ResetAt.Format(time.RFC3339)
-		result["timeUntilReset"] = formatDuration(summary.TimeUntilReset)
+		putResetCountdown(result, summary.TimeUntilReset)
 	}
 	if !summary.TrackingSince.IsZero() {
 		result["trackingSince"] = summary.TrackingSince.Format(time.RFC3339)
@@ -13078,17 +13271,21 @@ func (h *Handler) loggingHistoryAnthropic(w http.ResponseWriter, r *http.Request
 	}
 
 	start, end, limit := h.loggingHistoryRangeAndLimit(r)
-	snapshots, err := h.store.QueryAnthropicRange(start, end, limit)
+	snapshots, err := h.store.QueryAnthropicRangeForAccount(h.anthropicRequestAccount(r), start, end, limit)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic snapshots", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query logging history")
 		return
 	}
 
+	// A per-model quota at 0% for weeks gets no column (see anthropicIdleQuotas).
+	idle := h.anthropicIdleQuotas(h.anthropicResolveAccount(h.anthropicRequestAccount(r)))
 	quotaSet := map[string]bool{}
 	for _, snap := range snapshots {
 		for _, q := range snap.Quotas {
-			quotaSet[q.Name] = true
+			if !idle[q.Name] {
+				quotaSet[q.Name] = true
+			}
 		}
 	}
 	quotaNames := make([]string, 0, len(quotaSet))
@@ -13597,4 +13794,78 @@ func (h *Handler) SimulateAlert(w http.ResponseWriter, r *http.Request) {
 		"message":  req.Message,
 		"provider": req.Provider,
 	})
+}
+
+// anthropicAccountActiveWindow is how recently an account must have data to
+// be offered in the dashboard's account selector. Rows are kept forever.
+const anthropicAccountActiveWindow = 30 * 24 * time.Hour
+
+// anthropicActiveAccounts lists the Claude logins worth showing: the System
+// default, others with data in the last anthropicAccountActiveWindow. Every
+// entry has a display label. The System default is left out only when it has
+// no token and no data, as in a setup with profile accounts alone: it would be
+// an empty account in their place.
+func (h *Handler) anthropicActiveAccounts() ([]store.AnthropicAccount, error) {
+	accounts, err := h.store.QueryAnthropicAccounts()
+	if err != nil {
+		return nil, err
+	}
+	hasDefaultToken := true
+	if h.config != nil {
+		h.config.ReadLock()
+		hasDefaultToken = strings.TrimSpace(h.config.AnthropicToken) != ""
+		h.config.ReadUnlock()
+	}
+	cutoff := time.Now().Add(-anthropicAccountActiveWindow)
+	out := accounts[:0]
+	for _, a := range accounts {
+		if a.IsDefault && !hasDefaultToken && a.LastSeenAt.IsZero() {
+			continue
+		}
+		if !a.IsDefault && (a.LastSeenAt.IsZero() || a.LastSeenAt.Before(cutoff)) {
+			continue
+		}
+		if a.Label == "" {
+			if a.IsDefault {
+				a.Label = "System default"
+			} else {
+				a.Label = "Claude account"
+			}
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// AnthropicAccounts lists the Claude logins with recent data, the System
+// default first, for the dashboard's account selector.
+func (h *Handler) AnthropicAccounts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		respondError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	out := []map[string]interface{}{}
+	if h.store == nil || h.config == nil || !h.config.HasProvider("anthropic") {
+		respondJSON(w, http.StatusOK, map[string]interface{}{"accounts": out})
+		return
+	}
+	accounts, err := h.anthropicActiveAccounts()
+	if err != nil {
+		h.logger.Error("failed to list Anthropic accounts", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to list accounts")
+		return
+	}
+	for _, a := range accounts {
+		entry := map[string]interface{}{
+			"accountId": a.ID,
+			"label":     a.Label,
+			"isDefault": a.IsDefault,
+			"hasData":   !a.LastSeenAt.IsZero(),
+		}
+		if !a.LastSeenAt.IsZero() {
+			entry["lastSeenAt"] = a.LastSeenAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, entry)
+	}
+	respondJSON(w, http.StatusOK, map[string]interface{}{"accounts": out})
 }

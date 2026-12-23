@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -47,6 +49,10 @@ type AntigravityClient struct {
 	httpClient *http.Client
 	connection *AntigravityConnection
 	logger     *slog.Logger
+	// manualHost is the host of a connection the user configured by hand
+	// (ANTIGRAVITY_BASE_URL, for Docker). Like a loopback host, it may serve
+	// the language server's self-signed certificate.
+	manualHost string
 	// runCommand runs a discovery tool (ps, lsof, ss, netstat, PowerShell,
 	// WMIC) and returns its stdout. Tests swap it to feed canned output on
 	// any host OS.
@@ -65,6 +71,11 @@ type AntigravityOption func(*AntigravityClient)
 func WithAntigravityConnection(conn *AntigravityConnection) AntigravityOption {
 	return func(c *AntigravityClient) {
 		c.connection = conn
+		if conn != nil {
+			if u, err := url.Parse(conn.BaseURL); err == nil {
+				c.manualHost = u.Hostname()
+			}
+		}
 	}
 }
 
@@ -77,22 +88,33 @@ func WithAntigravityTimeout(d time.Duration) AntigravityOption {
 
 // NewAntigravityClient creates a new Antigravity API client.
 func NewAntigravityClient(logger *slog.Logger, opts ...AntigravityOption) *AntigravityClient {
+	transport := &http.Transport{
+		MaxIdleConns:          1,
+		MaxIdleConnsPerHost:   1,
+		ResponseHeaderTimeout: 10 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   antigravityTLSHandshakeTimeout,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+	}
 	client := &AntigravityClient{
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:          1,
-				MaxIdleConnsPerHost:   1,
-				ResponseHeaderTimeout: 10 * time.Second,
-				IdleConnTimeout:       30 * time.Second,
-				TLSHandshakeTimeout:   5 * time.Second,
-				TLSClientConfig: &tls.Config{
-					InsecureSkipVerify: true, // Allow self-signed certs
-				},
+			Timeout:   10 * time.Second,
+			Transport: transport,
+			// Every request carries the language server's CSRF token, and the
+			// server never redirects. Following a redirect would hand the
+			// token to wherever it points, so none is followed.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errAntigravityRedirect
 			},
 		},
 		logger:     logger,
 		runCommand: runExternalCommand,
+	}
+	// TLS is dialled here so certificate checks can depend on the host: the
+	// language server's certificate is self-signed, so it is accepted only
+	// from loopback or the host the user configured by hand.
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return client.dialTLS(ctx, transport.DialContext, network, addr)
 	}
 
 	for _, opt := range opts {
@@ -100,6 +122,52 @@ func NewAntigravityClient(logger *slog.Logger, opts ...AntigravityOption) *Antig
 	}
 
 	return client
+}
+
+// errAntigravityRedirect is returned for a redirect, which is never followed.
+var errAntigravityRedirect = errors.New("antigravity: redirect refused")
+
+// antigravityTLSHandshakeTimeout bounds the TLS handshake with the language
+// server.
+const antigravityTLSHandshakeTimeout = 5 * time.Second
+
+// antigravitySkipVerify reports whether a TLS connection to host may skip
+// certificate checks: only a loopback address, localhost, or the host of a
+// connection the user configured by hand.
+func (c *AntigravityClient) antigravitySkipVerify(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return c.manualHost != "" && strings.EqualFold(host, c.manualHost)
+}
+
+// dialTLS opens a TLS connection to addr over dial, skipping certificate
+// checks only for the hosts antigravitySkipVerify allows. Any other host gets
+// full verification.
+func (c *AntigravityClient) dialTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &tls.Config{ServerName: host}
+	if c.antigravitySkipVerify(host) {
+		cfg.InsecureSkipVerify = true // the language server's self-signed certificate
+	}
+	conn := tls.Client(raw, cfg)
+	hsCtx, cancel := context.WithTimeout(ctx, antigravityTLSHandshakeTimeout)
+	defer cancel()
+	if err := conn.HandshakeContext(hsCtx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // Detect finds and verifies connection to the Antigravity language server.
@@ -575,60 +643,157 @@ func (c *AntigravityClient) discoverPortsWindows(ctx context.Context, pid int) (
 }
 
 // probeForConnectAPI probes ports to find the Connect RPC endpoint.
+//
+// A port whose first route answered 404 and whose fallback RPCs only timed
+// out is kept as a last resort: an agy 1.5.x language server answers that way
+// while its upstream is slow. It is used only when no port proves itself.
 func (c *AntigravityClient) probeForConnectAPI(ctx context.Context, ports []int, csrfToken string) (*AntigravityConnection, error) {
+	var slow *AntigravityConnection
 	for _, port := range ports {
-		// Try HTTPS first (language server typically uses self-signed certs)
-		if conn := c.probePort(ctx, port, "https", csrfToken); conn != nil {
-			return conn, nil
+		// Try HTTPS first (language server typically uses self-signed certs),
+		// then HTTP.
+		for _, protocol := range []string{"https", "http"} {
+			conn, timedOut := c.probePortResult(ctx, port, protocol, csrfToken)
+			if conn != nil {
+				return conn, nil
+			}
+			if timedOut != nil && slow == nil {
+				slow = timedOut
+			}
 		}
-
-		// Fallback to HTTP
-		if conn := c.probePort(ctx, port, "http", csrfToken); conn != nil {
-			return conn, nil
-		}
+	}
+	if slow != nil && ctx.Err() == nil {
+		return slow, nil
 	}
 
 	return nil, ErrAntigravityConnectionFailed
 }
 
-// antigravityProbeRPCs are tried in order until one answers 200 or 401.
-// GetUnleashData comes first so older language servers keep the original
-// path; agy 1.5.x removed it (404), so fall back to RPCs it still serves.
-var antigravityProbeRPCs = []struct{ method, body string }{
-	{"GetUnleashData", `{"wrapper_data":{}}`},
-	{"Heartbeat", `{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}`},
-	{"GetUserStatus", `{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}`},
+// antigravityProbeRoute is one Connect RPC that probePort may call to decide
+// whether a port serves the language server's Connect API.
+type antigravityProbeRoute struct {
+	path    string
+	body    string
+	timeout time.Duration
 }
 
-// probePort tests if a port has the Connect RPC endpoint.
+// antigravityProbeRoutes are tried in order. GetUnleashData is what older
+// language servers answer; agy 1.5.x no longer serves it and answers a plain
+// 404, while GetUserStatus and RetrieveUserQuotaSummary, the RPCs onWatch
+// actually reads quota from, still answer (issue #168).
+//
+// The first probe keeps the short timeout, so ports that never answer stay
+// cheap to rule out. The fallback RPCs are only tried after a port has already
+// answered 404, and they are real calls that can take longer than a liveness
+// check, so they get more time.
+var antigravityProbeRoutes = []antigravityProbeRoute{
+	{path: "/exa.language_server_pb.LanguageServerService/GetUnleashData", body: `{"wrapper_data":{}}`, timeout: 500 * time.Millisecond},
+	{path: "/exa.language_server_pb.LanguageServerService/GetUserStatus", body: agyMetadataBody, timeout: 3 * time.Second},
+	{path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary", body: agyMetadataBody, timeout: 3 * time.Second},
+}
+
+// probePort tests if a port has the Connect RPC endpoint. A route answering
+// 200 or 401 proves the Connect API is there. A 404, or a Connect
+// "unimplemented" error, only means that route is missing, so the next route
+// is tried. A fallback route that times out is
+// inconclusive, so the next route is tried too. Any other answer, or any other
+// transport error (refused, reset, TLS mismatch, cancelled), means this port
+// and protocol are not the Connect API.
 func (c *AntigravityClient) probePort(ctx context.Context, port int, protocol, csrfToken string) *AntigravityConnection {
-	baseURL := fmt.Sprintf("%s://127.0.0.1:%d", protocol, port)
-	for _, rpc := range antigravityProbeRPCs {
-		status, err := c.probeRPC(ctx, baseURL+"/exa.language_server_pb.LanguageServerService/"+rpc.method, rpc.body, csrfToken)
-		if err != nil {
-			return nil // port unreachable or wrong protocol; other RPCs won't differ
-		}
-		// Valid Connect API returns 200 or 401
-		if status == http.StatusOK || status == http.StatusUnauthorized {
-			return &AntigravityConnection{
-				BaseURL:   baseURL,
-				CSRFToken: csrfToken,
-				Port:      port,
-				Protocol:  protocol,
-			}
-		}
-	}
-	return nil
+	conn, _ := c.probePortResult(ctx, port, protocol, csrfToken)
+	return conn
 }
 
-// probeRPC posts one Connect probe request and returns its HTTP status.
-func (c *AntigravityClient) probeRPC(ctx context.Context, endpoint, body, csrfToken string) (int, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+// probePortResult is probePort that also returns, as timedOut, the port's
+// connection when every fallback route timed out after a missing-route
+// answer, so the caller can fall back to it if no port proves itself.
+func (c *AntigravityClient) probePortResult(ctx context.Context, port int, protocol, csrfToken string) (conn, timedOut *AntigravityConnection) {
+	baseURL := fmt.Sprintf("%s://127.0.0.1:%d", protocol, port)
+	candidate := &AntigravityConnection{
+		BaseURL:   baseURL,
+		CSRFToken: csrfToken,
+		Port:      port,
+		Protocol:  protocol,
+	}
+	fallbacksAllTimedOut := true
+
+	for i, route := range antigravityProbeRoutes {
+		status, connectCode, err := c.probeRoute(ctx, baseURL+route.path, route.body, csrfToken, route.timeout)
+		if err != nil {
+			if i > 0 && ctx.Err() == nil && isTimeoutError(err) {
+				continue
+			}
+			return nil, nil
+		}
+		if i > 0 {
+			fallbacksAllTimedOut = false
+		}
+		switch status {
+		case http.StatusOK, http.StatusUnauthorized:
+			return candidate, nil
+		case http.StatusNotFound:
+			continue
+		}
+		// A Connect "unimplemented" answer means this RPC is missing on an
+		// otherwise working server, the same as a 404, so try the next route.
+		if connectCode == "unimplemented" {
+			continue
+		}
+		// The fallback routes are real RPCs, so a signed-out or picky
+		// language server can answer them with a Connect error (403
+		// permission_denied, 400 failed_precondition, 503 unavailable). That
+		// answer still proves the Connect API is there. Another server's
+		// error page has no Connect code and rules the port out.
+		if i > 0 && connectProvesLanguageServer(connectCode) {
+			return candidate, nil
+		}
+		// Another Connect error (invalid_argument, internal) shows a Connect
+		// server, but not that it is the language server, so try the next
+		// route rather than take or rule out the port.
+		if i > 0 && connectCode != "" {
+			continue
+		}
+		return nil, nil
+	}
+
+	// Every route was missing or slow. Only a port that reached the fallback
+	// RPCs and saw nothing but timeouts there is worth keeping.
+	if fallbacksAllTimedOut && len(antigravityProbeRoutes) > 1 {
+		return nil, candidate
+	}
+	return nil, nil
+}
+
+// connectProvesLanguageServer reports whether a fallback route's Connect error
+// shows the language server is there but refused this call: the method exists
+// and the caller is signed out, not allowed, or early.
+func connectProvesLanguageServer(code string) bool {
+	switch code {
+	case "unauthenticated", "permission_denied", "failed_precondition", "unavailable", "resource_exhausted":
+		return true
+	}
+	return false
+}
+
+// isTimeoutError reports whether err is a request timeout rather than a
+// refused, reset or otherwise failed connection.
+func isTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// probeRoute posts one Connect RPC probe and returns the HTTP status and, for a non-200
+// JSON answer, the Connect error code in its body ("" when there is none).
+func (c *AntigravityClient) probeRoute(ctx context.Context, endpoint, body, csrfToken string, timeout time.Duration) (int, string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -639,10 +804,35 @@ func (c *AntigravityClient) probeRPC(ctx context.Context, endpoint, body, csrfTo
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	defer resp.Body.Close()
-	return resp.StatusCode, nil
+	// A Connect error body is small; read at most 4KB of any answer, then
+	// close.
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+	code := ""
+	if resp.StatusCode != http.StatusOK && strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+		var connectErr struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(head, &connectErr) == nil && isConnectErrorCode(connectErr.Code) {
+			code = connectErr.Code
+		}
+	}
+	return resp.StatusCode, code, nil
+}
+
+// isConnectErrorCode reports whether code is one of the Connect protocol's
+// error codes.
+func isConnectErrorCode(code string) bool {
+	switch code {
+	case "canceled", "unknown", "invalid_argument", "deadline_exceeded", "not_found",
+		"already_exists", "permission_denied", "resource_exhausted", "failed_precondition",
+		"aborted", "out_of_range", "unimplemented", "internal", "unavailable",
+		"data_loss", "unauthenticated":
+		return true
+	}
+	return false
 }
 
 // Helper functions

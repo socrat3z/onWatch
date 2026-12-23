@@ -447,3 +447,5 @@
   justify-content: flex-end;
   gap: 8px;
 }
+/* Home leads the header nav, so its spacing sits on the right. */
+.provider-nav .provider-nav-all { margin-left: 0; margin-right: var(--space-2); }

@@ -7,23 +7,25 @@
    ═══════════════════════════════════════════ */
 
 :root {
-  /* Surfaces */
-  --surface-page: #F0F2F5;
+  /* Surfaces: cool slate, matching the menubar */
+  --surface-page: #F3F5F8;
   --surface-card: #FFFFFF;
-  --surface-card-alt: #F7F8FA;
+  --surface-card-alt: #F8FAFC;
   --surface-raised: #FFFFFF;
-  --surface-inset: #F3F4F6;
+  --surface-inset: #F1F4F8;
+  /* A row under the pointer on a card: one step off the card in each theme. */
+  --surface-row-hover: #EBEEF2;
   --surface-overlay: rgba(0, 0, 0, 0.45);
 
-  /* Text - all pass WCAG AA 4.5:1 on white */
+  /* Text - all pass WCAG AA 4.5:1 on every light surface */
   --text-primary: #1A1D21;
   --text-secondary: #4B5563;
-  --text-muted: #6B7280;
+  --text-muted: #616975;
   --text-inverse: #FFFFFF;
 
   /* Borders */
-  --border-default: #E5E7EB;
-  --border-light: #F0F1F3;
+  --border-default: #DDE2E9;
+  --border-light: #E8ECF1;
   --border-focus: #0D9488;
 
   /* Accent: Teal */
@@ -31,6 +33,9 @@
   --accent-teal-light: #CCFBF1;
   --accent-teal-muted: rgba(13, 148, 136, 0.1);
   --accent-teal-text: #065F53;
+  /* Teal for text and icons on any surface: AA (4.8:1+) on page, card,
+     inset and the teal tints. Plain --accent-teal is for fills and borders. */
+  --accent-teal-ink: #0D6F67;
 
   /* Accent: Peach / Amber */
   --accent-peach: #F59E0B;
@@ -77,8 +82,25 @@
   --radius-full: 9999px;
 
   /* Typography */
-  --font-primary: 'Ubuntu', sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+  --font-primary: system-ui, -apple-system, 'Segoe UI', Roboto, Ubuntu, Cantarell, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  /* Type roles (rem, so they follow the browser text size). Five sizes
+     replace the fifteen pixel values the stylesheet used. */
+  --text-caption: 0.75rem;   /* 12px: badges, timestamps, axis notes */
+  --text-label: 0.875rem;    /* 14px: labels, table data, controls */
+  --text-body: 1rem;         /* 16px: body copy, card titles */
+  --text-section: 1.25rem;   /* 20px: section and dialog titles */
+  --text-headline: 1.75rem;  /* 28px: KPI values, page headline */
+
+  /* Spacing scale (4px steps). */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
 
   /* Transitions */
   --transition-fast: 150ms ease;
@@ -86,7 +108,7 @@
   --transition-slow: 300ms ease;
 
   /* Layout Density Tokens */
-  --layout-max-width: 1400px;
+  --layout-max-width: 1680px;
   --layout-card-min: 280px;
   --layout-insight-min: 140px;
   --layout-gap: 20px;
@@ -103,6 +125,34 @@
   --chart-search: #F59E0B;
   --chart-toolcalls: #3B82F6;
   --chart-anthropic: #D97757;
+
+  /* Aliases for tokens referenced by the notification center, card chips and
+     the settings account lists. Each points at a token that already themes
+     itself; data-theme sits on <html> (this same element), so one definition
+     resolves to the right value in both light and dark. */
+  --accent-red: var(--status-danger);
+  /* Icon color: the -text shade clears 3:1 on the card in both themes (the
+     plain peach is 2.1:1 on white). */
+  --accent-amber: var(--accent-peach-text);
+  --accent-amber-muted: var(--accent-peach-muted);
+  --border-subtle: var(--border-light);
+  --surface-elevated: var(--surface-raised);
+  /* Hover on the card-colored notification menu: page is 1.12:1 off the card
+     in both themes, where card-alt is 1.06:1 in light and inset 1.04:1 in dark. */
+  --surface-hover: var(--surface-row-hover);
+  --bg-primary: var(--surface-page);
+  --on-surface: var(--text-primary);
+  --on-surface-variant: var(--text-secondary);
+  --outline: var(--text-muted);
+  --outline-variant: var(--border-light);
+  --surface-container: var(--surface-card-alt);
+  --border: var(--border-default);
+  --text-disabled: var(--text-muted);
+
+  /* Foreground for filled accent controls. White fails WCAG AA on both theme
+     teals (2.5:1 dark, 3.7:1 light) and on coral (3.1:1); this near-black
+     clears 4.5:1 on each (7.5:1, 5.0:1, 6.0:1). */
+  --text-on-accent: #0B1220;
 }
 
 /* ═══════════════════════════════════════════
@@ -110,27 +160,30 @@
    ═══════════════════════════════════════════ */
 
 [data-theme="dark"] {
-  --surface-page: #0F1117;
-  --surface-card: #1A1D24;
-  --surface-card-alt: #21242C;
-  --surface-raised: #252830;
-  --surface-inset: #161921;
-  --surface-overlay: rgba(0, 0, 0, 0.65);
+  /* Neutral near-black surfaces, matching the menubar */
+  --surface-page: #0D0D0D;
+  --surface-card: #161616;
+  --surface-card-alt: #1C1C1C;
+  --surface-raised: #222222;
+  --surface-inset: #111111;
+  --surface-overlay: rgba(0, 0, 0, 0.7);
 
-  /* Text - all pass WCAG AA 4.5:1 on #1A1D24 */
-  --text-primary: #F1F3F5;
-  --text-secondary: #ABB5C2;
-  --text-muted: #8891A0;
-  --text-inverse: #1A1D21;
+  /* Text - all pass WCAG AA 4.5:1 on every dark surface */
+  --text-primary: #F5F5F5;
+  --text-secondary: #B8B8B8;
+  --text-muted: #8F8F8F;
+  --text-inverse: #161616;
 
-  --border-default: #2F3440;
-  --border-light: #2A2E37;
+  --border-default: #2A2A2A;
+  --border-light: #212121;
+  --surface-row-hover: #222222;
   --border-focus: #14B8A6;
 
   --accent-teal: #14B8A6;
   --accent-teal-light: #0F2D2A;
   --accent-teal-muted: rgba(20, 184, 166, 0.12);
   --accent-teal-text: #5EEAD4;
+  --accent-teal-ink: #2DD4BF;
 
   --accent-peach: #FBBF24;
   --accent-peach-light: #2D2410;
@@ -198,7 +251,7 @@ body {
 }
 
 body.layout-normal {
-  --layout-max-width: 1400px;
+  --layout-max-width: 1680px;
   --layout-card-min: 280px;
   --layout-insight-min: 140px;
   --layout-gap: 20px;
@@ -222,7 +275,7 @@ body.layout-wide {
 }
 
 body.layout-default {
-  --layout-max-width: 1400px;
+  --layout-max-width: 1680px;
   --layout-card-min: 280px;
   --layout-insight-min: 140px;
   --layout-gap: 20px;
@@ -236,7 +289,7 @@ button, input, select { font-family: inherit; }
   top: -40px;
   left: 0;
   background: var(--accent-teal);
-  color: var(--text-inverse);
+  color: var(--text-on-accent);
   padding: 8px 16px;
   z-index: 100;
   transition: top var(--transition-base);
@@ -292,30 +345,135 @@ button, input, select { font-family: inherit; }
 .brand-icon {
   width: 32px;
   height: 32px;
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 
 .brand-text {
-  font-size: 20px;
+  font-size: var(--text-section);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.02em;
 }
 
-/* Provider Tabs */
+/* Provider navigation: a searchable switcher, the current provider's
+   account picker, then a permanent All link. Every option is a .provider-tab
+   link inside the switcher panel. */
+.provider-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-1);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+/* All comes last on the line, after the switcher and the account picker. */
+.provider-nav-all {
+  border: 1px solid transparent;
+  min-height: 36px;
+  margin-left: var(--space-2);
+}
+.provider-switcher {
+  position: relative;
+  min-width: 0;
+}
+.provider-switcher-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  max-width: 280px;
+  padding: 6px 10px 6px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: 600;
+  cursor: pointer;
+}
+.provider-switcher-trigger .provider-tab-icon { width: 18px; height: 18px; }
+.provider-switcher-trigger:not(.has-current) { color: var(--text-secondary); font-weight: 500; }
+.provider-switcher-trigger:hover { border-color: var(--accent-teal); }
+.provider-switcher-trigger:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.provider-switcher-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.provider-switcher-chevron {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform var(--transition-fast);
+}
+.provider-switcher-trigger[aria-expanded="true"] .provider-switcher-chevron { transform: rotate(180deg); }
+.provider-switcher-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 280px;
+  max-height: min(70vh, 520px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+.provider-switcher-panel[hidden] { display: none; }
+.provider-switcher-search {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font-size: var(--text-label);
+}
+.provider-switcher-search:focus { outline: 2px solid var(--border-focus); outline-offset: 0; }
 .provider-tabs {
   display: flex;
+  flex-direction: column;
   gap: 2px;
-  background: var(--surface-inset);
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  margin-left: 4px;
-  /* Absorb extra width; scroll when custom labels make tabs wider than the header. */
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  overflow-y: auto;
+  min-height: 0;
+}
+.provider-tabs .provider-tab {
+  display: flex;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+.provider-tabs .provider-tab.highlighted { background: var(--surface-inset); color: var(--text-primary); }
+.provider-tabs .provider-tab.active { box-shadow: none; background: var(--accent-teal-muted); }
+.provider-tab[hidden] { display: none !important; }
+.provider-switcher-empty {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-label);
+  color: var(--text-muted);
+}
+/* Phones: the panel is a bottom sheet with room for thumbs. */
+@media (max-width: 600px) {
+  .provider-switcher { position: static; }
+  .provider-switcher-trigger { max-width: 52vw; }
+  .provider-switcher-panel {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 75vh;
+    padding: var(--space-4);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+  .provider-tabs .provider-tab { min-height: 44px; }
 }
 .provider-tab {
   display: inline-flex;
@@ -325,7 +483,7 @@ button, input, select { font-family: inherit; }
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 500;
   border-radius: 6px;
   cursor: pointer;
@@ -339,12 +497,12 @@ button, input, select { font-family: inherit; }
 }
 .provider-tab.active {
   background: var(--surface-card);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   font-weight: 600;
   box-shadow: var(--shadow-xs);
 }
 .provider-tab.active[data-provider="anthropic"] {
-  color: var(--accent-anthropic);
+  color: var(--accent-anthropic-text);
 }
 
 /* Provider brand mark before tab label.
@@ -388,10 +546,6 @@ button, input, select { font-family: inherit; }
   flex-shrink: 0;
 }
 
-.codex-profile-dropdown {
-  flex-shrink: 0;
-}
-
 
 .header-btn {
   display: flex;
@@ -424,7 +578,7 @@ button, input, select { font-family: inherit; }
 }
 
 .last-updated {
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-muted);
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -460,7 +614,7 @@ button, input, select { font-family: inherit; }
   height: 36px;
   padding: 0 14px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-primary);
   transition: background var(--transition-fast);
 }
@@ -469,18 +623,18 @@ button, input, select { font-family: inherit; }
 }
 .tz-picker-item.active {
   background: var(--accent-teal-muted);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   font-weight: 600;
 }
 
 .tz-picker-label { flex: 1; }
 .tz-picker-abbr {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin-left: 8px;
 }
-.tz-picker-item.active .tz-picker-abbr { color: var(--accent-teal); }
+.tz-picker-item.active .tz-picker-abbr { color: var(--accent-teal-ink); }
 
 .status-indicator {
   width: 8px;
@@ -526,7 +680,7 @@ button, input, select { font-family: inherit; }
 }
 .theme-toggle:hover {
   background: var(--surface-card-alt);
-  color: var(--accent-peach);
+  color: var(--accent-peach-text);
   border-color: var(--accent-peach);
 }
 .theme-toggle svg { width: 18px; height: 18px; }
@@ -544,14 +698,35 @@ button, input, select { font-family: inherit; }
   max-width: var(--layout-max-width);
   margin: 0 auto;
   width: 100%;
+  /* The footer starts below the fold, so content arriving after the first
+     paint never pushes a visible footer away. */
+  min-height: 100vh;
 }
 
-/* Welcome banner */
+/* Until the quota cards arrive, their grid keeps the height it had on the
+   last visit (set by theme-init.js), or one card row on a first visit, so
+   the chart and insights below do not jump down. */
+.quota-grid:empty:not(.quota-grid-settled) { min-height: var(--quota-grid-reserve, 232px); }
+
+/* Page title: the provider switcher in the header already names the page,
+   so the title is for screen readers only (no duplicate row). */
 .welcome-banner {
-  margin-bottom: 20px;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The current provider's account picker, on the header's provider line. */
+.header-accounts {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 .welcome-title {
-  font-size: 26px;
+  font-size: var(--text-headline);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.02em;
@@ -627,7 +802,7 @@ button, input, select { font-family: inherit; }
   gap: 10px;
   min-width: 0;
   font-family: var(--font-primary);
-  font-size: 15px;
+  font-size: var(--text-label);
   font-weight: 700;
   color: var(--text-primary);
 }
@@ -640,7 +815,7 @@ button, input, select { font-family: inherit; }
 
 .provider-card-badge {
   font-family: var(--font-primary);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -748,12 +923,12 @@ button, input, select { font-family: inherit; }
 
 .provider-mini-insight .insight-card-metric {
   font-family: var(--font-primary);
-  font-size: 17px;
+  font-size: var(--text-body);
   text-align: center;
 }
 
 .provider-mini-insight-note {
-  font-size: 12px;
+  font-size: var(--text-caption);
   line-height: 1.5;
   color: var(--text-secondary);
   text-align: center;
@@ -784,7 +959,7 @@ button, input, select { font-family: inherit; }
   padding: 8px 12px;
   text-align: center;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-caption);
 }
 
 .chart-controls {
@@ -835,7 +1010,7 @@ button, input, select { font-family: inherit; }
   background: color-mix(in srgb, var(--accent-teal) 10%, var(--surface-card-alt));
   border: 1px solid color-mix(in srgb, var(--accent-teal) 18%, var(--border-light));
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-caption);
 }
 
 .api-integrations-provider-pill strong {
@@ -855,7 +1030,7 @@ button, input, select { font-family: inherit; }
 
 .api-integrations-stat-label,
 .api-integrations-health-label {
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -864,7 +1039,7 @@ button, input, select { font-family: inherit; }
 
 .api-integrations-stat-value,
 .api-integrations-health-value {
-  font-size: 16px;
+  font-size: var(--text-body);
   font-weight: 700;
   color: var(--text-primary);
 }
@@ -894,7 +1069,7 @@ button, input, select { font-family: inherit; }
 
 .api-integrations-health-copy code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-caption);
 }
 
 .api-integrations-insights-controls {
@@ -905,7 +1080,7 @@ button, input, select { font-family: inherit; }
 }
 
 .api-integrations-insights-controls-label {
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -928,12 +1103,12 @@ button, input, select { font-family: inherit; }
 }
 
 .api-integrations-insight-label {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-secondary);
 }
 
 .api-integrations-insight-value {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 700;
   color: var(--text-primary);
   text-align: right;
@@ -954,7 +1129,7 @@ button, input, select { font-family: inherit; }
   min-width: 0;
 }
 .provider-label {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -988,7 +1163,7 @@ button, input, select { font-family: inherit; }
   height: 230px !important;
 }
 .chart-half-label {
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -1005,8 +1180,6 @@ button, input, select { font-family: inherit; }
   box-shadow: var(--shadow-card);
   cursor: pointer;
   transition: transform var(--transition-base), box-shadow var(--transition-base), border-color var(--transition-base);
-  opacity: 0;
-  animation: cardEntrance 400ms ease forwards;
   position: relative;
   overflow: hidden;
 }
@@ -1020,6 +1193,16 @@ button, input, select { font-family: inherit; }
 }
 .quota-card:active { transform: translateY(0); }
 .quota-card.anthropic-card:hover { border-color: var(--accent-anthropic); }
+
+/* Card entrance, first appearance only. The cards' own style stays fully
+   opaque: the keyframes apply only while the animation runs (fill-mode
+   backwards covers the stagger delay), so a cancelled animation never leaves a
+   card at opacity 0. card-entrance.js marks <html> .cards-settled once the
+   first cards are in, and re-rendered cards then appear in place. */
+.quota-card,
+.account-overview-card { animation: cardEntrance 400ms ease backwards; }
+.cards-settled .quota-card,
+.cards-settled .account-overview-card { animation: none; }
 
 @keyframes cardEntrance {
   from { opacity: 0; transform: translateY(10px); }
@@ -1041,7 +1224,7 @@ button, input, select { font-family: inherit; }
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-secondary);
   text-transform: uppercase;
@@ -1050,7 +1233,7 @@ button, input, select { font-family: inherit; }
 
 .quota-subtitle {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   line-height: 1.4;
 }
@@ -1068,7 +1251,7 @@ button, input, select { font-family: inherit; }
   gap: 4px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--text-caption);
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: none;
@@ -1087,7 +1270,7 @@ button, input, select { font-family: inherit; }
 
 .countdown {
   font-family: var(--font-primary);
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 500;
   color: var(--text-muted);
   padding: 4px 10px;
@@ -1095,12 +1278,12 @@ button, input, select { font-family: inherit; }
   background: var(--surface-inset);
 }
 .countdown.imminent {
-  color: var(--status-info);
+  color: var(--status-info-text);
   background: var(--status-info-bg);
 }
 
 .quota-desc {
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-muted);
   margin-bottom: 16px;
   display: none;
@@ -1108,7 +1291,7 @@ button, input, select { font-family: inherit; }
 
 .usage-percent {
   font-family: var(--font-primary);
-  font-size: 32px;
+  font-size: var(--text-headline);
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.1;
@@ -1118,7 +1301,7 @@ button, input, select { font-family: inherit; }
 
 .usage-fraction {
   font-family: var(--font-primary);
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-muted);
   margin-bottom: 14px;
   display: block;
@@ -1162,12 +1345,10 @@ button, input, select { font-family: inherit; }
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--on-surface-variant);
   margin-top: 4px;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-container);
+  color: var(--text-muted);
 }
 .card-freshness.stale {
   color: var(--outline);
@@ -1187,7 +1368,7 @@ button, input, select { font-family: inherit; }
   padding: 8px 10px;
   background: var(--surface-container);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: var(--text-caption);
 }
 .usage-detail-row {
   display: flex;
@@ -1210,7 +1391,7 @@ button, input, select { font-family: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 600;
   padding: 4px 10px;
   border-radius: var(--radius-full);
@@ -1221,7 +1402,7 @@ button, input, select { font-family: inherit; }
   align-items: center;
   align-self: flex-start;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 600;
   padding: 4px 10px;
   margin-bottom: 12px;
@@ -1253,7 +1434,7 @@ button, input, select { font-family: inherit; }
 .status-icon { width: 12px; height: 12px; }
 
 .reset-time {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
 }
 
@@ -1261,7 +1442,7 @@ button, input, select { font-family: inherit; }
 .beta-badge {
   display: inline-block;
   padding: 2px 6px;
-  font-size: 10px;
+  font-size: var(--text-caption);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -1278,7 +1459,7 @@ button, input, select { font-family: inherit; }
   justify-content: center;
   width: 18px;
   height: 18px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 700;
   background: var(--status-healthy-bg);
   color: var(--status-healthy-text);
@@ -1301,17 +1482,17 @@ button, input, select { font-family: inherit; }
   opacity: 0;
   animation: sectionEntrance 400ms ease forwards;
 }
-.insights-panel { animation-delay: 150ms; }
+.insights-panel { animation-delay: 150ms; container-type: inline-size; }
 .chart-section { animation-delay: 200ms; }
 .cycle-overview-section { animation-delay: 225ms; }
 .cycles-section { animation-delay: 250ms; }
 .sessions-section { animation-delay: 300ms; }
 
 /* Cycle Overview threshold colors */
-.threshold-healthy { color: var(--status-healthy); }
-.threshold-warning { color: var(--status-warning); }
-.threshold-danger { color: var(--status-danger); }
-.threshold-critical { color: var(--status-critical); font-weight: 700; }
+.threshold-healthy { color: var(--status-healthy-text); }
+.threshold-warning { color: var(--status-warning-text); }
+.threshold-danger { color: var(--status-danger-text); }
+.threshold-critical { color: var(--status-critical-text); font-weight: 700; }
 .overview-primary-col { font-weight: 600; border-bottom: 2px solid var(--accent-teal); }
 .overview-primary-val { font-weight: 600; }
 
@@ -1333,7 +1514,7 @@ button, input, select { font-family: inherit; }
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 17px;
+  font-size: var(--text-body);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.01em;
@@ -1342,7 +1523,7 @@ button, input, select { font-family: inherit; }
 .section-icon {
   width: 20px;
   height: 20px;
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 
 .section-toggle {
@@ -1354,7 +1535,7 @@ button, input, select { font-family: inherit; }
   color: var(--text-secondary);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 600;
   cursor: pointer;
   transition: all var(--transition-fast);
@@ -1399,7 +1580,8 @@ button, input, select { font-family: inherit; }
 
 .insights-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 232px), 1fr));
+  max-width: calc(4 * 280px + 3 * var(--layout-gap-sm));
   gap: var(--layout-gap-sm);
   margin-bottom: 14px;
 }
@@ -1425,7 +1607,7 @@ button, input, select { font-family: inherit; }
 }
 
 .insight-stat-value {
-  font-size: 22px;
+  font-size: var(--text-section);
   font-weight: 700;
   font-family: var(--font-primary);
   color: var(--text-primary);
@@ -1438,12 +1620,12 @@ button, input, select { font-family: inherit; }
   white-space: nowrap;
 }
 .insight-stat-value.is-long {
-  font-size: 15px;
+  font-size: var(--text-label);
   letter-spacing: -0.01em;
 }
 
 .insight-stat-label {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin-top: 4px;
   text-transform: uppercase;
@@ -1451,7 +1633,7 @@ button, input, select { font-family: inherit; }
   font-weight: 600;
 }
 .insight-stat-sublabel {
-  font-size: 10px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin-top: 2px;
   opacity: 0.7;
@@ -1476,7 +1658,7 @@ button, input, select { font-family: inherit; }
 .provider-insights-box:last-child { margin-bottom: 0; }
 
 .provider-insights-label {
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -1544,13 +1726,13 @@ button, input, select { font-family: inherit; }
   height: 16px;
   margin: 0 auto;
 }
-.insight-card.severity-positive .insight-card-icon { color: var(--status-healthy); }
-.insight-card.severity-warning .insight-card-icon { color: var(--status-warning); }
-.insight-card.severity-negative .insight-card-icon { color: var(--status-danger); }
-.insight-card.severity-info .insight-card-icon { color: var(--status-info); }
+.insight-card.severity-positive .insight-card-icon { color: var(--status-healthy-text); }
+.insight-card.severity-warning .insight-card-icon { color: var(--status-warning-text); }
+.insight-card.severity-negative .insight-card-icon { color: var(--status-danger-text); }
+.insight-card.severity-info .insight-card-icon { color: var(--status-info-text); }
 
 .insight-card-title {
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 600;
   color: var(--text-secondary);
   line-height: 1.3;
@@ -1576,7 +1758,7 @@ button, input, select { font-family: inherit; }
 .insight-card.expanded .insight-card-chevron { transform: rotate(180deg); }
 
 .insight-card-metric {
-  font-size: 18px;
+  font-size: var(--text-body);
   font-weight: 700;
   font-family: var(--font-primary);
   color: var(--text-primary);
@@ -1585,7 +1767,7 @@ button, input, select { font-family: inherit; }
 }
 
 .insight-card-sublabel {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   letter-spacing: 0.03em;
   font-weight: 500;
@@ -1605,7 +1787,7 @@ button, input, select { font-family: inherit; }
 }
 
 .insight-card-desc {
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-secondary);
   line-height: 1.6;
   padding-top: 12px;
@@ -1635,7 +1817,7 @@ button, input, select { font-family: inherit; }
 .insight-card:hover .insight-eye-btn { opacity: 0.6; }
 .insight-eye-btn:hover {
   opacity: 1 !important;
-  color: var(--status-danger);
+  color: var(--status-danger-text);
   background: var(--status-danger-bg);
 }
 
@@ -1648,7 +1830,7 @@ button, input, select { font-family: inherit; }
   background: var(--surface-inset);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-full);
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin-bottom: 14px;
 }
@@ -1660,8 +1842,8 @@ button, input, select { font-family: inherit; }
 .hidden-badge-show {
   border: none;
   background: none;
-  color: var(--accent-teal);
-  font-size: 12px;
+  color: var(--accent-teal-ink);
+  font-size: var(--text-caption);
   font-weight: 600;
   cursor: pointer;
   padding: 2px 6px;
@@ -1674,7 +1856,7 @@ button, input, select { font-family: inherit; }
 
 .insight-text {
   margin-bottom: 8px;
-  font-size: 14px;
+  font-size: var(--text-label);
   color: var(--text-secondary);
 }
 
@@ -1689,13 +1871,14 @@ button, input, select { font-family: inherit; }
   padding: 3px;
   border-radius: var(--radius-sm);
 }
+.range-selector[hidden] { display: none; }
 
 .range-btn {
   padding: 6px 14px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 500;
   border-radius: 6px;
   cursor: pointer;
@@ -1707,7 +1890,7 @@ button, input, select { font-family: inherit; }
 }
 .range-btn.active {
   background: var(--surface-card);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   font-weight: 600;
   box-shadow: var(--shadow-xs);
 }
@@ -1735,7 +1918,7 @@ button, input, select { font-family: inherit; }
 }
 
 .filter-label {
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -1756,7 +1939,7 @@ button, input, select { font-family: inherit; }
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 500;
   border-radius: 4px;
   cursor: pointer;
@@ -1769,7 +1952,7 @@ button, input, select { font-family: inherit; }
 }
 .filter-pill.active {
   background: var(--surface-card);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   font-weight: 600;
   box-shadow: var(--shadow-xs);
 }
@@ -1790,7 +1973,7 @@ button, input, select { font-family: inherit; }
   border: 1px solid var(--border-default);
   background: var(--surface-card);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--text-label);
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: border-color var(--transition-fast);
@@ -1800,7 +1983,7 @@ button, input, select { font-family: inherit; }
 }
 
 .zenmux-usage-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 16px 0; }
-.zenmux-usage-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.zenmux-usage-filters label { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-caption); color: var(--text-secondary); }
 .zenmux-usage-filters label[hidden] { display: none; }
 .zenmux-usage-filters input { max-width: 100%; }
 .zenmux-usage-filters button { cursor: pointer; }
@@ -1817,7 +2000,7 @@ button, input, select { font-family: inherit; }
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--text-label);
 }
 
 .data-table th {
@@ -1825,7 +2008,7 @@ button, input, select { font-family: inherit; }
   padding: 10px 14px;
   color: var(--text-muted);
   font-weight: 600;
-  font-size: 11px;
+  font-size: var(--text-caption);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   border-bottom: 1px solid var(--border-default);
@@ -1871,7 +2054,7 @@ button, input, select { font-family: inherit; }
   padding-right: 24px;
 }
 .data-table th[data-sort-key]:hover {
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   background: var(--surface-card-alt);
 }
 .sort-arrow {
@@ -1879,7 +2062,7 @@ button, input, select { font-family: inherit; }
   right: 8px;
   top: 50%;
   transform: translateY(-50%);
-  font-size: 11px;
+  font-size: var(--text-caption);
   opacity: 0.3;
   transition: opacity var(--transition-fast);
 }
@@ -1889,13 +2072,13 @@ button, input, select { font-family: inherit; }
 /* Active sort direction */
 .data-table th[data-sort-key][data-sort-dir="asc"] .sort-arrow::after { content: '\2191'; }
 .data-table th[data-sort-key][data-sort-dir="desc"] .sort-arrow::after { content: '\2193'; }
-.data-table th[data-sort-key][data-sort-dir] .sort-arrow { opacity: 1; color: var(--accent-teal); }
+.data-table th[data-sort-key][data-sort-dir] .sort-arrow { opacity: 1; color: var(--accent-teal-ink); }
 
 .empty-state {
   text-align: center;
   color: var(--text-muted);
   padding: 32px;
-  font-size: 14px;
+  font-size: var(--text-label);
 }
 
 /* Delta indicator for inline percentage changes */
@@ -1912,7 +2095,7 @@ button, input, select { font-family: inherit; }
   display: none;
 }
 .ollama-model-title {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -1934,7 +2117,7 @@ button, input, select { font-family: inherit; }
   padding: 8px 12px;
   background: var(--surface-2, rgba(127, 127, 127, 0.06));
   border-radius: 8px;
-  font-size: 14px;
+  font-size: var(--text-label);
 }
 .ollama-model-name {
   flex: 1;
@@ -1964,7 +2147,7 @@ button, input, select { font-family: inherit; }
 /* Table legend for explaining symbols */
 .table-legend {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-caption);
   margin-left: auto;
   margin-right: 16px;
 }
@@ -1975,18 +2158,18 @@ button, input, select { font-family: inherit; }
   gap: 4px;
   padding: 2px 8px;
   border-radius: var(--radius-full);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 600;
   background: var(--accent-teal-muted);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 .badge-active {
   background: var(--status-healthy-bg);
-  color: var(--status-healthy);
+  color: var(--status-healthy-text);
 }
 
 .table-info {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -2026,14 +2209,14 @@ button, input, select { font-family: inherit; }
   gap: 3px;
 }
 .detail-label {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 .detail-value {
-  font-size: 15px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-primary);
   font-family: var(--font-mono);
@@ -2056,7 +2239,7 @@ button, input, select { font-family: inherit; }
   border: 1px solid var(--border-default);
   background: var(--surface-card);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 500;
   border-radius: 6px;
   cursor: pointer;
@@ -2065,11 +2248,11 @@ button, input, select { font-family: inherit; }
 .page-btn:hover {
   background: var(--surface-card-alt);
   border-color: var(--accent-teal);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 .page-btn.active {
   background: var(--accent-teal);
-  color: var(--text-inverse);
+  color: var(--text-on-accent);
   border-color: var(--accent-teal);
 }
 .page-btn:disabled {
@@ -2079,7 +2262,7 @@ button, input, select { font-family: inherit; }
 .page-ellipsis {
   padding: 6px 4px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-caption);
   user-select: none;
 }
 
@@ -2099,9 +2282,19 @@ button, input, select { font-family: inherit; }
   justify-content: center;
   padding: 24px;
   opacity: 0;
-  transition: opacity var(--transition-base);
+  /* display:flex above wins over the [hidden] UA rule, so visibility is what
+     takes a closed overlay out of the accessibility tree and the tab order
+     (position:fixed already keeps it out of the flow). Closing delays the flip
+     to hidden until the 200ms fade (--transition-base) ends; opening flips to
+     visible at once, so the close button can take focus straight away. */
+  visibility: hidden;
+  transition: opacity var(--transition-base), visibility 0s linear 200ms;
 }
-.modal-overlay:not([hidden]) { opacity: 1; }
+.modal-overlay:not([hidden]) {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--transition-base), visibility 0s;
+}
 .modal-overlay[hidden] { pointer-events: none; }
 
 .modal-content {
@@ -2135,7 +2328,7 @@ button, input, select { font-family: inherit; }
 }
 
 .modal-title {
-  font-size: 20px;
+  font-size: var(--text-section);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.01em;
@@ -2178,14 +2371,14 @@ button, input, select { font-family: inherit; }
 }
 
 .modal-kpi-value {
-  font-size: 22px;
+  font-size: var(--text-section);
   font-weight: 700;
   font-family: var(--font-mono);
   color: var(--text-primary);
 }
 
 .modal-kpi-label {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin-top: 4px;
   text-transform: uppercase;
@@ -2200,14 +2393,14 @@ button, input, select { font-family: inherit; }
 }
 
 .modal-section-title {
-  font-size: 15px;
+  font-size: var(--text-label);
   font-weight: 700;
   color: var(--text-primary);
   margin-bottom: 12px;
 }
 
 .modal-insight {
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-secondary);
   line-height: 1.7;
   padding: 14px 16px;
@@ -2249,10 +2442,10 @@ button, input, select { font-family: inherit; }
   width: 48px;
   height: 48px;
   margin: 0 auto 16px;
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 .login-header h1 {
-  font-size: 26px;
+  font-size: var(--text-headline);
   font-weight: 700;
   margin-bottom: 6px;
   color: var(--text-primary);
@@ -2260,13 +2453,13 @@ button, input, select { font-family: inherit; }
 }
 .login-header p {
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: var(--text-label);
 }
 
 .form-group { margin-bottom: 20px; }
 .form-group label {
   display: block;
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   margin-bottom: 6px;
   color: var(--text-primary);
@@ -2293,7 +2486,7 @@ button, input, select { font-family: inherit; }
   background: var(--surface-card);
   color: var(--text-primary);
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: var(--text-label);
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 .input-wrapper input:focus {
@@ -2324,7 +2517,7 @@ button, input, select { font-family: inherit; }
   background: var(--status-danger-bg);
   color: var(--status-danger-text);
   border-radius: var(--radius-md);
-  font-size: 13px;
+  font-size: var(--text-label);
   margin-bottom: 20px;
   border: 1px solid var(--status-danger);
 }
@@ -2334,10 +2527,10 @@ button, input, select { font-family: inherit; }
   width: 100%;
   padding: 13px;
   background: var(--accent-teal);
-  color: #FFFFFF;
+  color: var(--text-on-accent);
   border: none;
   border-radius: var(--radius-md);
-  font-size: 15px;
+  font-size: var(--text-label);
   font-weight: 600;
   cursor: pointer;
   display: flex;
@@ -2376,13 +2569,13 @@ button, input, select { font-family: inherit; }
 }
 
 .footer-brand {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-muted);
 }
 
 .footer-heart {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
 }
 
@@ -2390,7 +2583,7 @@ button, input, select { font-family: inherit; }
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--text-caption);
 }
 
 .footer-sep {
@@ -2398,7 +2591,7 @@ button, input, select { font-family: inherit; }
 }
 
 .footer-link {
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   text-decoration: none;
   transition: opacity var(--transition-fast);
 }
@@ -2425,11 +2618,11 @@ button, input, select { font-family: inherit; }
 
 .footer-update-btn {
   background: var(--accent-coral, #D97757);
-  color: #fff;
+  color: var(--text-on-accent);
   border: none;
   border-radius: 12px;
   padding: 4px 12px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 600;
   cursor: pointer;
   transition: opacity var(--transition-fast), transform var(--transition-fast);
@@ -2460,7 +2653,7 @@ button, input, select { font-family: inherit; }
   background: var(--surface-card);
   color: var(--text-primary);
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: var(--text-label);
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   box-sizing: border-box;
 }
@@ -2490,12 +2683,12 @@ button, input, select { font-family: inherit; }
   .table-controls { flex-wrap: wrap; }
   .both-view { grid-template-columns: 1fr; }
   .chart-container.both-charts { grid-template-columns: 1fr; }
-  .insights-stats { grid-template-columns: repeat(2, 1fr); }
+  .insights-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 768px) {
   .app-header { padding: 12px 16px; flex-wrap: wrap; gap: 8px; }
-  .brand-text { font-size: 18px; }
+  .brand-text { font-size: var(--text-body); }
   .main-content { padding: 16px; }
   .quota-grid { grid-template-columns: 1fr; gap: 14px; }
   #quota-grid-minimax { grid-template-columns: 1fr; }
@@ -2507,7 +2700,7 @@ button, input, select { font-family: inherit; }
   .provider-chart canvas { height: 170px !important; max-height: 170px; }
   .quota-card { padding: 18px; }
   .range-selector { width: 100%; }
-  .range-btn { flex: 1; padding: 8px; font-size: 12px; }
+  .range-btn { flex: 1; padding: 8px; font-size: var(--text-caption); }
   .login-card { padding: 32px 24px; }
   .table-controls { flex-direction: column; align-items: stretch; }
   .section-header { flex-direction: column; align-items: flex-start; }
@@ -2516,47 +2709,45 @@ button, input, select { font-family: inherit; }
   .cycles-filters-inline { gap: 6px; }
   .cycles-filters-inline .filter-group { width: 100%; }
   .cycles-filters-inline .filter-pills { flex: 1; }
-  .filter-pill { flex: 1; text-align: center; padding: 5px 6px; font-size: 11px; }
+  .filter-pill { flex: 1; text-align: center; padding: 5px 6px; font-size: var(--text-caption); }
   .insights-stats { grid-template-columns: repeat(2, 1fr); }
-  .insights-cards { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .api-integrations-insights-panels { grid-template-columns: 1fr; }
-  .welcome-title { font-size: 22px; }
+  .welcome-title { font-size: var(--text-section); }
   .both-view { grid-template-columns: 1fr; gap: 16px; }
   .chart-container.both-charts { grid-template-columns: 1fr; }
-  .provider-tabs { margin-left: 0; }
-  .provider-tab { padding: 5px 12px; font-size: 12px; }
 }
 
 @media (max-width: 480px) {
   .app-header { padding: 10px 12px; }
-  .brand-text { font-size: 16px; }
+  .brand-text { font-size: var(--text-body); }
   .brand-icon { width: 26px; height: 26px; }
   .main-content { padding: 12px; }
   .provider-card-header { padding: 12px 14px; }
   .provider-card-body { padding: 14px; }
-  .provider-card-title { font-size: 14px; }
-  .provider-card-badge { font-size: 10px; }
+  .provider-card-title { font-size: var(--text-label); }
+  .provider-card-badge { font-size: var(--text-caption); }
   .chart-controls { width: 100%; }
   .provider-chart canvas { height: 160px !important; max-height: 160px; }
   .quota-card { padding: 16px; border-radius: var(--radius-md); }
-  .usage-percent { font-size: 26px; }
-  .countdown { font-size: 12px; }
-  .section-title { font-size: 15px; }
+  .usage-percent { font-size: var(--text-headline); }
+  .countdown { font-size: var(--text-caption); }
+  .section-title { font-size: var(--text-label); }
   .insights-panel, .chart-section, .cycle-overview-section, .cycles-section, .sessions-section {
     padding: 16px;
     border-radius: var(--radius-md);
   }
-  .insights-stats { grid-template-columns: 1fr; }
+  .insights-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .insight-stat { padding: 12px 8px; }
   .chart-container { height: 220px; }
-  .data-table { font-size: 12px; }
+  .table-legend { display: none; }
+  .data-table { font-size: var(--text-caption); }
   .data-table th, .data-table td { padding: 8px 6px; }
   .modal-content { width: 100%; max-width: 100%; max-height: 100vh; border-radius: 0; }
   .modal-header { border-radius: 0; }
   .modal-kpi-row { grid-template-columns: repeat(2, 1fr); }
   .session-detail-grid { grid-template-columns: 1fr; }
-  .last-updated { font-size: 11px; }
-  .welcome-title { font-size: 20px; }
-  .codex-profile-menu { left: auto; right: 0; }
+  .last-updated { font-size: var(--text-caption); }
+  .welcome-title { font-size: var(--text-section); }
 }
 
 /* ═══════════════════════════════════════════
@@ -2614,7 +2805,7 @@ button, input, select { font-family: inherit; }
 .settings-back svg { width: 20px; height: 20px; }
 
 .settings-title {
-  font-size: 22px;
+  font-size: var(--text-section);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.02em;
@@ -2622,7 +2813,7 @@ button, input, select { font-family: inherit; }
 }
 
 .settings-subtitle {
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-muted);
   margin: 2px 0 0;
 }
@@ -2630,7 +2821,7 @@ button, input, select { font-family: inherit; }
 .beta-tag {
   display: inline-flex;
   align-items: center;
-  font-size: 10px;
+  font-size: var(--text-caption);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -2668,7 +2859,7 @@ button, input, select { font-family: inherit; }
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   font-family: var(--font-primary);
   border-radius: var(--radius-sm);
@@ -2721,7 +2912,7 @@ button, input, select { font-family: inherit; }
 
 .provider-unconfigured > summary {
   padding: 9px 14px;
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-muted);
   cursor: pointer;
@@ -2774,14 +2965,14 @@ button, input, select { font-family: inherit; }
 }
 
 .settings-section-title {
-  font-size: 15px;
+  font-size: var(--text-label);
   font-weight: 700;
   color: var(--text-primary);
   margin: 0 0 3px;
 }
 
 .settings-section-desc {
-  font-size: 12.5px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin: 0 0 12px;
 }
@@ -2809,7 +3000,7 @@ button, input, select { font-family: inherit; }
 
 .settings-field label {
   display: block;
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: 6px;
@@ -2822,7 +3013,7 @@ button, input, select { font-family: inherit; }
   background: var(--surface-card);
   color: var(--text-primary);
   border-radius: var(--radius-sm);
-  font-size: 14px;
+  font-size: var(--text-label);
   font-family: var(--font-primary);
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   box-sizing: border-box;
@@ -2836,11 +3027,11 @@ textarea.settings-input {
   resize: vertical;
   min-height: 76px;
   font-family: var(--font-mono, monospace);
-  font-size: 13px;
+  font-size: var(--text-label);
   line-height: 1.5;
 }
 .settings-subsection-title {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -2865,7 +3056,7 @@ select.settings-input {
 
 .settings-field-hint {
   display: block;
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin-top: 4px;
 }
@@ -2876,7 +3067,7 @@ select.settings-input {
   align-items: center;
   gap: 6px;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   cursor: pointer;
 }
@@ -2927,7 +3118,7 @@ select.settings-input {
   align-items: center;
   gap: 10px;
   padding: 4px 0;
-  font-size: 13.5px;
+  font-size: var(--text-label);
   color: var(--text-primary);
   cursor: pointer;
   grid-column: span 2;
@@ -2975,13 +3166,13 @@ select.settings-input {
 }
 
 .settings-toggle-label {
-  font-size: 14px;
+  font-size: var(--text-label);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .settings-toggle-sublabel {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
   margin-top: 2px;
 }
@@ -3019,16 +3210,16 @@ select.settings-input {
 
 /* Provider settings modal - ensure consistent sizing with settings page */
 #provider-settings-modal .settings-field label {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-primary);
 }
 #provider-settings-modal .settings-input {
-  font-size: 13px;
+  font-size: var(--text-label);
   padding: 8px 12px;
 }
 #provider-settings-modal .settings-field-hint {
-  font-size: 11px;
+  font-size: var(--text-caption);
   line-height: 1.4;
   margin-top: 4px;
 }
@@ -3049,7 +3240,7 @@ select.settings-input {
   gap: 6px;
   padding: 8px 16px;
   border: none;
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   font-family: var(--font-primary);
   border-radius: var(--radius-sm);
@@ -3062,7 +3253,7 @@ select.settings-input {
 .modal-footer-btn svg { width: 14px; height: 14px; }
 .modal-footer-btn-primary {
   background: var(--accent-teal);
-  color: var(--text-inverse);
+  color: var(--text-on-accent);
 }
 .modal-footer-btn-secondary {
   background: var(--surface-card);
@@ -3071,7 +3262,7 @@ select.settings-input {
 }
 .modal-footer-btn-secondary:hover {
   border-color: var(--accent-teal);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   opacity: 1;
 }
 
@@ -3094,7 +3285,7 @@ select.settings-input {
 }
 
 .settings-toggle-item-label {
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--text-secondary);
   text-transform: uppercase;
@@ -3169,7 +3360,7 @@ select.settings-input {
   height: 28px;
   border: none;
   background: none;
-  color: var(--status-danger);
+  color: var(--status-danger-text);
   cursor: pointer;
   border-radius: var(--radius-sm);
   transition: background var(--transition-fast);
@@ -3183,7 +3374,7 @@ select.settings-input {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-secondary);
   white-space: nowrap;
   cursor: pointer;
@@ -3204,7 +3395,7 @@ select.settings-input {
   border: 1px dashed var(--border-default);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--text-label);
   font-family: var(--font-primary);
   border-radius: var(--radius-sm);
   cursor: pointer;
@@ -3212,7 +3403,7 @@ select.settings-input {
 }
 .settings-add-btn:hover {
   border-color: var(--accent-teal);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 .settings-add-btn svg { width: 14px; height: 14px; }
 
@@ -3240,7 +3431,7 @@ select.settings-input {
   border: 1px solid var(--border-default);
   background: var(--surface-card);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   font-family: var(--font-primary);
   border-radius: var(--radius-sm);
@@ -3249,21 +3440,21 @@ select.settings-input {
 }
 .settings-test-btn:hover {
   border-color: var(--accent-teal);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 .settings-test-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 .settings-test-btn svg { width: 16px; height: 16px; }
-.settings-test-btn-sm { padding: 6px 12px; font-size: 12px; }
+.settings-test-btn-sm { padding: 6px 12px; font-size: var(--text-caption); }
 .settings-toggle-actions-wrap { display: flex; align-items: center; gap: 12px; }
 
 .settings-test-result {
-  font-size: 13px;
+  font-size: var(--text-label);
 }
-.settings-test-result.success { color: var(--status-healthy); }
-.settings-test-result.error { color: var(--status-danger); }
+.settings-test-result.success { color: var(--status-healthy-text); }
+.settings-test-result.error { color: var(--status-danger-text); }
 
 .smtp-diagnostics-details,
 .push-diagnostics-details {
@@ -3271,7 +3462,7 @@ select.settings-input {
 }
 .smtp-diagnostics-details summary,
 .push-diagnostics-details summary {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -3283,7 +3474,7 @@ select.settings-input {
 .push-diagnostics-output {
   margin-top: 8px;
   padding: 10px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-family: var(--font-mono);
   background: var(--surface-inset);
   border: 1px solid var(--border-default);
@@ -3311,8 +3502,8 @@ select.settings-input {
   padding: 12px 24px;
   border: none;
   background: var(--accent-teal);
-  color: #FFFFFF;
-  font-size: 14px;
+  color: var(--text-on-accent);
+  font-size: var(--text-label);
   font-weight: 600;
   font-family: var(--font-primary);
   border-radius: var(--radius-sm);
@@ -3335,13 +3526,13 @@ select.settings-input {
 }
 .settings-save-btn-secondary:hover {
   border-color: var(--accent-teal);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   opacity: 1;
 }
 
 /* Feedback messages */
 .settings-feedback {
-  font-size: 13px;
+  font-size: var(--text-label);
   padding: 10px 14px;
   border-radius: var(--radius-sm);
   margin-top: 12px;
@@ -3429,13 +3620,13 @@ select.settings-input {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
 }
 
 .dashboard-tab-order-default {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--text-label);
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -3443,7 +3634,7 @@ select.settings-input {
 }
 
 .dashboard-tab-order-id {
-  font-size: 11px;
+  font-size: var(--text-caption);
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--surface-card, transparent);
@@ -3470,7 +3661,7 @@ select.settings-input {
 
 .dashboard-tab-order-label {
   width: 100%;
-  font-size: 13px;
+  font-size: var(--text-label);
   padding: 5px 10px 5px 28px;
   border: 1px solid var(--border-default, var(--border-light));
   border-radius: var(--radius-sm, 6px);
@@ -3515,7 +3706,7 @@ select.settings-input {
 
 .dashboard-tab-order-move button:hover:not(:disabled) {
   border-color: var(--accent-teal);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 
 .dashboard-tab-order-move button:disabled {
@@ -3587,13 +3778,13 @@ select.settings-input {
 }
 
 .menubar-order-name {
-  font-size: 14px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .menubar-order-meta {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
 }
 
@@ -3615,7 +3806,7 @@ select.settings-input {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-secondary);
 }
 
@@ -3632,9 +3823,9 @@ select.settings-input {
   .settings-fields { grid-template-columns: 1fr; }
   .settings-field-half { grid-column: span 1; }
   .settings-tabs { flex-wrap: wrap; }
-  .settings-tab { flex: none; padding: 8px 14px; font-size: 12px; }
+  .settings-tab { flex: none; padding: 8px 14px; font-size: var(--text-caption); }
   .settings-header { padding: 12px 16px; }
-  .settings-title { font-size: 18px; }
+  .settings-title { font-size: var(--text-body); }
   .settings-actions { flex-direction: column; align-items: flex-start; }
   .menubar-section-heading { flex-direction: column; align-items: stretch; }
 }
@@ -3642,7 +3833,7 @@ select.settings-input {
 @media (max-width: 480px) {
   .settings-section { padding: 16px; }
   .settings-tabs { gap: 2px; padding: 3px; }
-  .settings-tab { padding: 7px 10px; font-size: 11px; }
+  .settings-tab { padding: 7px 10px; font-size: var(--text-caption); }
   .threshold-input-group { flex-direction: column; align-items: stretch; }
   .settings-input-sm { width: 100%; }
   /* Notification center responsive */
@@ -3679,9 +3870,13 @@ select.settings-input {
   gap: 4px;
   padding: 4px 8px 4px 10px;
   border: 1px solid var(--border-default);
-  background: var(--surface-inset);
+  /* On the page background the inset surface nearly vanishes in light mode;
+     the card surface and a border mixed from the text color show in both. */
+  border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+  background: var(--surface-card);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 500;
   border-radius: var(--radius-sm);
   cursor: pointer;
@@ -3691,7 +3886,7 @@ select.settings-input {
 }
 
 .codex-profile-trigger:hover {
-  background: var(--surface-card);
+  background: var(--surface-raised);
   border-color: var(--accent-teal);
 }
 
@@ -3741,7 +3936,7 @@ select.settings-input {
 
 .codex-profile-item {
   padding: 6px 10px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--text-secondary);
   border-radius: 4px;
@@ -3756,7 +3951,7 @@ select.settings-input {
 }
 
 .codex-profile-item.active {
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   font-weight: 600;
   background: var(--surface-inset);
 }
@@ -3786,7 +3981,7 @@ select.settings-input {
 .codex-usage-source-note {
   margin: 0;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-caption);
   line-height: 1.45;
 }
 
@@ -3816,7 +4011,7 @@ select.settings-input {
 }
 
 .codex-account-name {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -3824,9 +4019,9 @@ select.settings-input {
 }
 
 .codex-account-plan {
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 600;
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   background: var(--accent-teal-muted);
   border-radius: var(--radius-full);
   padding: 2px 8px;
@@ -3893,8 +4088,6 @@ body.accounts-overview-mode #sessions-section {
   position: relative;
   overflow: hidden;
   transition: transform var(--transition-base), box-shadow var(--transition-base), border-color var(--transition-base);
-  opacity: 0;
-  animation: cardEntrance 400ms ease forwards;
 }
 
 .account-overview-card:hover {
@@ -3919,7 +4112,7 @@ body.accounts-overview-mode #sessions-section {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-secondary);
   text-transform: uppercase;
@@ -3931,9 +4124,9 @@ body.accounts-overview-mode #sessions-section {
 
 .account-overview-badge {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 600;
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   background: var(--accent-teal-muted);
   border-radius: var(--radius-full);
   padding: 3px 10px;
@@ -3955,7 +4148,7 @@ body.accounts-overview-mode #sessions-section {
 }
 
 .aoq-label {
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -3967,7 +4160,7 @@ body.accounts-overview-mode #sessions-section {
 
 .aoq-pct {
   font-family: var(--font-primary);
-  font-size: 20px;
+  font-size: var(--text-section);
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.1;
@@ -3983,15 +4176,15 @@ body.accounts-overview-mode #sessions-section {
 
 .aoq-reset {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
 }
 
 .account-overview-cta {
   margin-top: auto;
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 
 .account-window-toggle {
@@ -4046,12 +4239,14 @@ body.accounts-overview-mode #sessions-section {
   position: absolute;
   top: 4px;
   right: 4px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  background: var(--accent-red);
-  color: white;
-  font-size: 10px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  /* White text needs a deep red: #DC2626 is 4.8:1, #B91C1C (dark) 6.5:1.
+     The theme --accent-red is 2.8:1 under white in dark mode. */
+  background: #DC2626;
+  color: #fff;
+  font-size: var(--text-caption);
   font-weight: 600;
   border-radius: var(--radius-full);
   display: flex;
@@ -4071,18 +4266,22 @@ body.accounts-overview-mode #sessions-section {
   box-shadow: var(--shadow-lg);
   z-index: 1000;
   overflow: hidden;
-  /* Animation */
+  /* Animation. visibility hides the closed menu from the a11y tree and the tab
+     order; closing delays it until the 150ms fade ends, opening shows it at once. */
   opacity: 0;
+  visibility: hidden;
   transform: translateY(-8px) scale(0.95);
   transform-origin: top right;
-  transition: opacity 150ms ease-out, transform 150ms ease-out;
+  transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s linear 150ms;
   pointer-events: none;
 }
 
 .notification-dropdown.visible {
   opacity: 1;
+  visibility: visible;
   transform: translateY(0) scale(1);
   pointer-events: auto;
+  transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s;
 }
 
 .notification-header {
@@ -4095,7 +4294,7 @@ body.accounts-overview-mode #sessions-section {
 }
 
 .notification-title {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -4108,7 +4307,7 @@ body.accounts-overview-mode #sessions-section {
   background: transparent;
   border: none;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-caption);
   cursor: pointer;
   border-radius: var(--radius-sm);
   transition: all var(--transition-fast);
@@ -4142,7 +4341,7 @@ body.accounts-overview-mode #sessions-section {
   padding: 24px 16px;
   text-align: center;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--text-label);
 }
 
 .notification-item {
@@ -4193,12 +4392,12 @@ body.accounts-overview-mode #sessions-section {
 
 .notification-icon.error {
   background: rgba(239, 68, 68, 0.15);
-  color: var(--accent-red);
+  color: var(--status-danger-text);
 }
 
 .notification-icon.info {
   background: var(--accent-teal-muted);
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
 }
 
 .notification-content {
@@ -4207,14 +4406,14 @@ body.accounts-overview-mode #sessions-section {
 }
 
 .notification-item-title {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: 2px;
 }
 
 .notification-item-message {
-  font-size: 12px;
+  font-size: var(--text-caption);
   color: var(--text-secondary);
   line-height: 1.4;
   display: -webkit-box;
@@ -4231,18 +4430,18 @@ body.accounts-overview-mode #sessions-section {
 }
 
 .notification-provider {
-  font-size: 10px;
+  font-size: var(--text-caption);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--accent-teal);
+  color: var(--accent-teal-ink);
   background: var(--accent-teal-muted);
   padding: 2px 6px;
   border-radius: var(--radius-sm);
 }
 
 .notification-time {
-  font-size: 10px;
+  font-size: var(--text-caption);
   color: var(--text-muted);
 }
 
@@ -4311,7 +4510,7 @@ body.accounts-overview-mode #sessions-section {
   max-width: 100%;
   padding: 2px 8px;
   border-radius: var(--radius-full, 999px);
-  font-size: 10px;
+  font-size: var(--text-caption);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -4346,7 +4545,7 @@ body.accounts-overview-mode #sessions-section {
   border: 1px solid var(--border-default);
   background: var(--surface-card);
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 500;
   line-height: 1.35;
   box-shadow: var(--shadow-card-hover);
@@ -4393,12 +4592,12 @@ body.accounts-overview-mode #sessions-section {
 }
 
 .codex-subprofile-row .settings-toggle-label {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 500;
 }
 
 .codex-subprofile-row .settings-toggle-sublabel {
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 
 /* Align sub-profile toggles with parent row that has gear icon (32px + 20px gap) */
@@ -4446,12 +4645,12 @@ body.accounts-overview-mode #sessions-section {
 }
 
 .minimax-subprofile-row .settings-toggle-label {
-  font-size: 13px;
+  font-size: var(--text-label);
   font-weight: 500;
 }
 
 .minimax-subprofile-row .settings-toggle-sublabel {
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 
 .minimax-subprofile-row .settings-toggle-group {
@@ -4468,7 +4667,7 @@ body.accounts-overview-mode #sessions-section {
     transition-duration: 0.01ms !important;
   }
   .progress-fill { transition: none; }
-  .quota-card, .insights-panel, .chart-section, .cycle-overview-section, .cycles-section, .sessions-section {
+  .quota-card, .account-overview-card, .insights-panel, .chart-section, .cycle-overview-section, .cycles-section, .sessions-section {
     opacity: 1;
     animation: none;
   }
@@ -4478,13 +4677,12 @@ body.accounts-overview-mode #sessions-section {
    rest (currently Mistral). Shown once on the provider page and always in its
    settings window. */
 .provider-intro {
-  background: var(--surface-card);
+  background: var(--accent-teal-muted);
   border: 1px solid var(--border-default);
-  border-left: 3px solid var(--accent-teal);
   border-radius: var(--radius-md);
   padding: 14px 16px;
   margin: 0 0 16px;
-  font-size: 13px;
+  font-size: var(--text-label);
   line-height: 1.5;
   color: var(--text-secondary);
 }
@@ -4506,7 +4704,7 @@ body.accounts-overview-mode #sessions-section {
 .provider-intro-dismiss {
   margin-top: 10px;
   padding: 4px 12px;
-  font-size: 12px;
+  font-size: var(--text-caption);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   background: transparent;
@@ -4519,3 +4717,373 @@ body.accounts-overview-mode #sessions-section {
 .provider-intro-settings {
   margin-bottom: 20px;
 }
+
+/* ui-data lane: insight card controls and the settings tab highlight.
+   The insight header is the expand control; the hide (eye) button is now its
+   sibling, so it is placed against the card (12px padding) where the header put it. */
+.insight-card > .insight-eye-btn { top: 12px; right: 12px; }
+.insight-eye-btn:focus-visible { opacity: 1; }
+/* The dark hover rule outranks .settings-tab.active, so the clicked tab kept the
+   hover tint until the pointer left it. Keep the active surface while hovered. */
+.settings-tab.active:hover,
+[data-theme="dark"] .settings-tab.active:hover {
+  background: var(--surface-card);
+}
+
+[data-theme="dark"] .notification-badge { background: #B91C1C; }
+
+/* Numbers line up in KPIs and tables. */
+.usage-percent, .insight-stat-value, .insight-card-metric, .modal-kpi-value,
+.modal-stat-value, .aoq-pct, table td { font-variant-numeric: tabular-nums; }
+
+/* ═══════════════════════════════════════════
+   Layout A: bounded KPI tiles + flat insight list
+   ═══════════════════════════════════════════
+   KPI tiles (.insights-stats, section 9) use equal auto-filled tracks, at
+   most four across, so a short row leaves its unused tracks empty and a lone
+   KPI stays tile-sized instead of stretching across the panel. */
+
+/* Insights read as one list: rows split by hairlines, icon, title, then the
+   metric on the right. No box per row, so the list reads as one block rather
+   than a stack of spaced-out cards. The first three show; the rest sit behind
+   a labelled disclosure. */
+.insights-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.insights-cards .insight-card {
+  padding: var(--space-3) var(--space-3);
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--border-light);
+}
+.insights-cards .insight-card:first-child { border-top: 0; }
+.insights-cards .insight-card:hover {
+  transform: none;
+  box-shadow: none;
+  background: var(--surface-card-alt);
+}
+.insights-cards .insight-card.expanded { background: var(--surface-card-alt); }
+.insights-cards .insight-card-header {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: var(--space-3);
+  /* Room for the hide button at the right edge. */
+  padding: 0 var(--space-8) 0 0;
+}
+.insights-cards .insight-card-icon { margin: 0; }
+.insights-cards .insight-card-title {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: var(--text-label);
+  color: var(--text-primary);
+}
+.insights-cards .insight-card-values {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 0;
+}
+.insights-cards .insight-card-metric,
+.insights-cards .insight-card-sublabel { text-align: right; }
+.insights-cards .insight-card > .insight-eye-btn {
+  top: 50%;
+  margin-top: -11px;
+}
+.insights-cards .insight-card.expanded > .insight-eye-btn {
+  top: var(--space-3);
+  margin-top: 0;
+}
+/* The hide button takes the chevron's place while it shows; the row itself
+   still expands on click. */
+.insights-cards .insight-card-chevron { transition: opacity var(--transition-fast); }
+.insights-cards .insight-card:hover .insight-card-chevron,
+.insights-cards .insight-card:focus-within .insight-card-chevron { opacity: 0; }
+.insights-cards .insight-card:focus-within > .insight-eye-btn { opacity: 0.6; }
+.insights-cards .insight-card[data-overflow="hidden"] { display: none; }
+.insights-more-btn {
+  align-self: flex-start;
+  margin-top: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  min-height: 32px;
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--accent-teal-ink);
+  background: transparent;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  cursor: pointer;
+}
+.insights-more-btn:hover { background: var(--accent-teal-muted); }
+.insights-more-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+@media (max-width: 480px) {
+  .insights-cards .insight-card-values { flex-direction: column; align-items: flex-end; gap: 0; }
+}
+
+/* A wide panel puts the insight rows two to a line, so six rows take three
+   lines and a value sits next to its title instead of across the panel. The
+   switch follows the panel's own width, so narrow places keep one column. */
+@container (min-width: 720px) {
+  .insights-cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-6);
+    align-items: start;
+  }
+  .insights-cards .insight-card:nth-child(2) { border-top: 0; }
+  .insights-more-btn { grid-column: 1 / -1; justify-self: start; }
+}
+
+/* ═══════════════════════════════════════════
+   Provider page layout
+   ═══════════════════════════════════════════ */
+
+/* Chart and insights share a row on wide screens: the chart takes two
+   thirds, the insights a column beside it. Below 1280px they stack. */
+.overview-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--layout-gap);
+  margin-bottom: 24px;
+}
+.overview-split > section { margin-bottom: 0; }
+@media (min-width: 1280px) {
+  .overview-split {
+    grid-template-columns: minmax(0, 2fr) minmax(380px, 1fr);
+    align-items: stretch;
+  }
+  .overview-split > .chart-section { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; }
+  /* The chart fills whatever height the row has. Its canvas is taken out of
+     flow so the row's height never depends on the chart: otherwise the canvas
+     keeps the height it grew to while the insights list was open, and the row
+     never shrinks back when the list closes. */
+  .overview-split > .chart-section .chart-container { flex: 1; min-height: 300px; height: auto; }
+  .overview-split > .chart-section .chart-container > canvas { position: absolute; inset: 0; }
+  .overview-split > .insights-panel { grid-column: 2; grid-row: 1; }
+  /* KPI tiles share the panel width: two tiles split it, three fill it.
+     The narrow minimum keeps three tiles on one row at 1280px instead of
+     two and an orphan. */
+  .overview-split .insights-stats {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+    max-width: none;
+  }
+  .overview-split .insight-stat { padding: var(--space-3) var(--space-2); }
+  .overview-split .insights-cards .insight-card-values {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+}
+
+/* Insight rows are quiet: a neutral row with a colored icon. Only warnings
+   and problems get a light tint. */
+.insights-cards .insight-card.severity-positive,
+.insights-cards .insight-card.severity-info {
+  background: transparent;
+  border-color: var(--border-light);
+}
+.insights-cards .insight-card.severity-positive:hover,
+.insights-cards .insight-card.severity-info:hover,
+.insights-cards .insight-card.severity-positive.expanded,
+.insights-cards .insight-card.severity-info.expanded {
+  background: var(--surface-card-alt);
+}
+.insights-cards .insight-card.severity-warning,
+.insights-cards .insight-card.severity-negative {
+  border-color: var(--border-light);
+  border-radius: var(--radius-sm);
+}
+.insights-cards .insight-card.severity-warning {
+  background: color-mix(in srgb, var(--status-warning) 10%, transparent);
+}
+.insights-cards .insight-card.severity-negative {
+  background: color-mix(in srgb, var(--status-danger) 10%, transparent);
+}
+
+/* Navigation links are controls, not prose links. */
+.provider-tab, .provider-nav-all { text-decoration: none; }
+.provider-nav-all {
+  padding: 6px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.provider-nav-all:hover { border-color: var(--accent-teal); color: var(--text-primary); background: transparent; }
+.provider-nav-all.active {
+  background: var(--accent-teal-muted);
+  border-color: color-mix(in srgb, var(--accent-teal) 40%, var(--border-default));
+  box-shadow: none;
+}
+
+/* Phones: two header rows. Brand and actions on the first, All and the
+   provider switcher across the second. */
+@media (max-width: 600px) {
+  .app-header { flex-wrap: wrap; row-gap: 10px; }
+  .app-header .brand-text { display: none; }
+  .header-actions { margin-left: auto; gap: 6px; }
+  .last-updated { display: none; }
+  .header-controls { gap: 4px; }
+  .provider-nav { order: 10; flex: 1 1 0; margin-left: 0; }
+  .header-accounts { order: 11; }
+  /* Break before the provider line, so it gets a row of its own. */
+  .app-header::after { content: ''; order: 9; flex-basis: 100%; }
+  .provider-switcher { flex: 1; }
+  .provider-switcher-trigger { width: 100%; max-width: none; justify-content: space-between; }
+  .provider-switcher-chevron { margin-left: auto; }
+}
+
+/* ═══════════════════════════════════════════
+   All providers view
+   ═══════════════════════════════════════════
+   Provider cards sit two across on wide screens; a multi-account group and
+   the waiting line span the row. Each title links to the provider page. */
+@media (min-width: 1280px) {
+  .all-providers-view {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .all-providers-view > .provider-card-wide,
+  .all-providers-view > .provider-card[data-api-integrations-link="true"] { grid-column: 1 / -1; }
+}
+.provider-card-link {
+  color: var(--text-primary);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.provider-card-link:hover { color: var(--accent-teal-ink); text-decoration: underline; text-underline-offset: 3px; }
+.provider-card-link:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 4px; }
+.provider-card-header { padding: 12px 16px; }
+.provider-card-body { padding: 16px; }
+/* Three quotas sit in one row wherever a provider card is wide enough, so a
+   provider's numbers read as one line instead of two rows and a gap. */
+.all-providers-view .provider-kpis {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+}
+.all-providers-view .provider-kpi-card { padding: 14px 16px; }
+.all-providers-view .provider-kpi-card .usage-percent { font-size: var(--text-section); }
+.all-providers-view .provider-chart-empty { padding: 8px 0 0; }
+.provider-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-label);
+  color: var(--text-muted);
+}
+.provider-waiting-label { font-weight: 600; margin-right: var(--space-1); }
+.provider-waiting-link {
+  padding: 2px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+/* Compact KPI cards inside All view columns: small titles, the reset time
+   labelled in the footer, and quiet summary tiles. */
+.all-providers-view .provider-kpi-card .quota-title {
+  font-size: var(--text-caption);
+  min-width: 0;
+}
+.all-providers-view .provider-kpi-card .countdown {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+}
+.all-providers-view .provider-kpi-card .quota-title-block { min-width: 0; }
+.all-providers-view .provider-kpi-card .reset-time { display: none; }
+/* The time to reset is labelled in the footer here; the bare header chip
+   needed decoding and took the title's room. */
+.kpi-resets-in { display: none; }
+.all-providers-view .provider-kpi-card .card-header .countdown { display: none; }
+.all-providers-view .provider-kpi-card .kpi-resets-in {
+  display: inline;
+  font-size: var(--text-caption);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.all-providers-view .provider-kpi-card .card-footer { flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.all-providers-view .provider-kpi-card .card-header { margin-bottom: var(--space-2); }
+/* Three compact cards across: a caption-size title keeps "Weekly All-Model"
+   on one line, so the three percentages line up. */
+.all-providers-view .provider-kpi-card .quota-title { gap: 6px; }
+.all-providers-view .provider-kpi-card .quota-icon { width: 16px; height: 16px; }
+/* Cards in one row share their row heights (header, numbers, bar, footer),
+   so a title that wraps does not push its percentage out of line. */
+@supports (grid-template-rows: subgrid) {
+  .all-providers-view .provider-kpi-card {
+    display: grid;
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: 0;
+  }
+}
+.all-providers-view .provider-kpi-card .card-footer { margin-top: var(--space-2); }
+.all-providers-view .provider-mini-insight {
+  min-height: 0;
+  background: var(--surface-card-alt);
+  border-color: var(--border-light);
+}
+.all-providers-view .provider-mini-insight.severity-warning {
+  background: color-mix(in srgb, var(--status-warning) 8%, var(--surface-card-alt));
+}
+.all-providers-view .provider-mini-insight.severity-negative {
+  background: color-mix(in srgb, var(--status-danger) 8%, var(--surface-card-alt));
+}
+
+/* Phones: the percentage and its caption share a line and the card spacing
+   tightens, so a provider's three quotas fit on the first screen. */
+@media (max-width: 480px) {
+  .quota-card .progress-stats {
+    flex-direction: row;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+  .quota-card .usage-percent,
+  .quota-card .usage-fraction { margin-bottom: 0; }
+  .quota-card .card-header { margin-bottom: var(--space-3); }
+  .quota-card .progress-wrapper { margin-bottom: var(--space-3); }
+}
+
+/* Touch screens: every control gets a finger-sized (44px) target. Glyphs
+   stay their size; only the hit area grows. */
+@media (pointer: coarse) {
+  .range-btn,
+  .filter-pill,
+  .codex-profile-trigger,
+  .insights-more-btn,
+  .page-btn,
+  .page-size-select,
+  .header-btn,
+  .notification-bell,
+  .theme-toggle,
+  .provider-nav-all,
+  #provider-switcher-trigger,
+  .insights-cards .insight-card-header {
+    min-height: 44px;
+  }
+  .page-btn,
+  .header-btn,
+  .notification-bell,
+  .theme-toggle,
+  #scroll-top {
+    min-width: 44px;
+  }
+  #scroll-top { min-height: 44px; }
+  .footer-link { display: inline-block; padding: var(--space-3) 0; }
+}
+
+/* A link inside a sentence is underlined so it does not read as plain text. */
+.footer-heart .footer-link { text-decoration: underline; text-underline-offset: 2px; }

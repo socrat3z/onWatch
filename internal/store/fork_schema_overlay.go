@@ -9,17 +9,14 @@ import (
 // after the upstream migration sequence has completed. It must remain
 // idempotent so it supports both fresh databases and upgrades.
 func (s *Store) migrateForkOverlaySchema() error {
-	// Anthropic and Antigravity now share the same account-scoped persistence
-	// contract as Codex and MiniMax. Legacy rows are assigned to their provider's
-	// real default account ID atomically.
-	for _, table := range []string{"anthropic_snapshots", "anthropic_reset_cycles", "antigravity_snapshots", "antigravity_reset_cycles"} {
+	// Antigravity shares the account-scoped persistence contract of Codex and
+	// MiniMax. Legacy rows are assigned to the provider's real default account ID
+	// atomically. Anthropic is migrated by upstream's migrateAnthropicAccounts.
+	for _, table := range []string{"antigravity_snapshots", "antigravity_reset_cycles"} {
 		if _, err := s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN account_id INTEGER NOT NULL DEFAULT 0`); err != nil &&
 			!strings.Contains(err.Error(), "duplicate column name") && !strings.Contains(err.Error(), "no such table") {
 			return fmt.Errorf("failed to add account_id to %s: %w", table, err)
 		}
-	}
-	if err := s.backfillProviderAccount("anthropic", []string{"anthropic_snapshots", "anthropic_reset_cycles"}); err != nil {
-		return err
 	}
 	if err := s.backfillProviderAccount("antigravity", []string{"antigravity_snapshots", "antigravity_reset_cycles"}); err != nil {
 		return err
@@ -31,8 +28,6 @@ func (s *Store) migrateForkOverlaySchema() error {
 		return fmt.Errorf("failed to replace antigravity active-cycle index: %w", err)
 	}
 	for _, stmt := range []string{
-		`CREATE INDEX IF NOT EXISTS idx_anthropic_snapshots_account ON anthropic_snapshots(account_id, captured_at DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_anthropic_cycles_account ON anthropic_reset_cycles(account_id, quota_name, cycle_start DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_antigravity_snapshots_account ON antigravity_snapshots(account_id, captured_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_antigravity_cycles_account ON antigravity_reset_cycles(account_id, model_id, cycle_start DESC)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_antigravity_cycles_model_active_unique ON antigravity_reset_cycles(account_id, model_id) WHERE cycle_end IS NULL`,

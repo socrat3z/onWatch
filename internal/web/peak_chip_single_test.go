@@ -1,13 +1,9 @@
 package web
 
 import (
-	"context"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
-	"time"
 )
 
 // TestPeakChipOncePerCard ensures every provider card renders exactly one
@@ -15,11 +11,6 @@ import (
 // primary balance) card; the All Providers view must not add a second one in
 // the card header, and must still show one for balance-only providers.
 func TestPeakChipOncePerCard(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required")
-	}
-	// Fork: the All Providers cards are built in fork_overlay.js as well.
 	source := readStaticAppJS(t)
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -86,11 +77,5 @@ for(const card of cards) {
 // Fork: the homepage reset ticker would keep node alive.
 clearInterval(State.homepageResetInterval);
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, script)
 }

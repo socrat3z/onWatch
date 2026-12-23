@@ -9,7 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
@@ -20,6 +23,13 @@ import (
 // Store provides SQLite storage for onWatch
 type Store struct {
 	db *sql.DB
+	// anthropicDefaultAccountID is the provider_accounts id of the System
+	// default Claude login, resolved by migrateSchema. It is never assumed to
+	// be 1: Codex owns that id. It changes when ~/.claude is signed in to
+	// another account (see EnsureAnthropicAccount), so it is atomic;
+	// anthropicDefaultMu serializes those switches.
+	anthropicDefaultAccountID atomic.Int64
+	anthropicDefaultMu        sync.Mutex
 }
 
 // Session represents an agent session
@@ -381,7 +391,8 @@ func (s *Store) createTables() error {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			captured_at TEXT NOT NULL,
 			raw_json TEXT NOT NULL DEFAULT '',
-			quota_count INTEGER NOT NULL DEFAULT 0
+			quota_count INTEGER NOT NULL DEFAULT 0,
+			account_id INTEGER NOT NULL DEFAULT 0
 		);
 
 		CREATE TABLE IF NOT EXISTS anthropic_quota_values (
@@ -400,12 +411,14 @@ func (s *Store) createTables() error {
 			cycle_end TEXT,
 			resets_at TEXT,
 			peak_utilization REAL NOT NULL DEFAULT 0,
-			total_delta REAL NOT NULL DEFAULT 0
+			total_delta REAL NOT NULL DEFAULT 0,
+			account_id INTEGER NOT NULL DEFAULT 0
 		);
 
 		-- Anthropic indexes
 		CREATE INDEX IF NOT EXISTS idx_anthropic_snapshots_captured ON anthropic_snapshots(captured_at);
 		CREATE INDEX IF NOT EXISTS idx_anthropic_quota_values_snapshot ON anthropic_quota_values(snapshot_id);
+		CREATE INDEX IF NOT EXISTS idx_anthropic_quota_values_name_snapshot ON anthropic_quota_values(quota_name, snapshot_id);
 		CREATE INDEX IF NOT EXISTS idx_anthropic_cycles_name_start ON anthropic_reset_cycles(quota_name, cycle_start);
 		CREATE INDEX IF NOT EXISTS idx_anthropic_cycles_name_active ON anthropic_reset_cycles(quota_name, cycle_end) WHERE cycle_end IS NULL;
 
@@ -1539,6 +1552,10 @@ func (s *Store) migrateSchema() error {
 		return fmt.Errorf("window cycle repair: %w", err)
 	}
 
+	if err := s.migrateAnthropicAccounts(); err != nil {
+		return err
+	}
+
 	// Drop raw_line column from api_integration_usage_events - no longer stored.
 	// Ignore "no such column" (new DB or already migrated) and "no such table"
 	// (migrateSchema called directly on a partial DB in tests, or pre-api-integrations DB).
@@ -2213,6 +2230,21 @@ func (s *Store) SetSetting(key, value string) error {
 	return nil
 }
 
+// CompareAndSetSetting replaces an existing setting with value only while it
+// still equals expected, and reports whether it wrote. A read-modify-write
+// uses it so a concurrent writer's newer value is never overwritten.
+func (s *Store) CompareAndSetSetting(key, expected, value string) (bool, error) {
+	res, err := s.db.Exec("UPDATE settings SET value = ? WHERE key = ? AND value = ?", value, key, expected)
+	if err != nil {
+		return false, fmt.Errorf("store.CompareAndSetSetting: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store.CompareAndSetSetting: %w", err)
+	}
+	return n > 0, nil
+}
+
 // AutoRefreshTokensEnabled reports whether onWatch may perform OAuth token
 // refresh and write tokens back to coding-harness credential stores.
 // Defaults to true when unset (backward-compatible with existing installs).
@@ -2403,8 +2435,11 @@ func (s *Store) migrateZaiSessions(idleTimeout time.Duration) error {
 func (s *Store) migrateAnthropicSessions(idleTimeout time.Duration) error {
 	// Anthropic has normalized data - we need to pivot per-snapshot quota values into a flat slice.
 	// Walk snapshot by snapshot.
+	// Sessions under the plain "anthropic" provider belong to the System
+	// default account.
 	snapRows, err := s.db.Query(
-		`SELECT id, captured_at FROM anthropic_snapshots ORDER BY captured_at ASC`,
+		`SELECT id, captured_at FROM anthropic_snapshots WHERE account_id = ? ORDER BY captured_at ASC, id ASC`,
+		s.anthropicDefaultAccountID.Load(),
 	)
 	if err != nil {
 		return err
@@ -2876,4 +2911,96 @@ func (s *Store) HasActiveAlertOfType(provider, alertType string) (bool, error) {
 		return false, fmt.Errorf("store.HasActiveAlertOfType: %w", err)
 	}
 	return count > 0, nil
+}
+
+// migrateAnthropicAccounts gives Anthropic history an account dimension.
+//
+// Every Claude login on the machine is a provider_accounts row; the System
+// default login is the row named "default". Its id is resolved, never
+// assumed: provider_accounts ids are global and Codex owns id 1.
+//
+// account_id starts as the placeholder 0, which no real row uses. When the
+// column is first added (an existing single-account database) the ALTERs and
+// the backfill of every existing row to the default account run in one
+// transaction, so the backfill runs exactly once and never half-applies. A
+// fresh database already has the column from CREATE TABLE and nothing to
+// backfill.
+func (s *Store) migrateAnthropicAccounts() error {
+	if _, err := s.db.Exec(`
+		INSERT OR IGNORE INTO provider_accounts (provider, name, created_at)
+		VALUES ('anthropic', 'default', datetime('now'))
+	`); err != nil {
+		return fmt.Errorf("failed to insert default anthropic account: %w", err)
+	}
+	var defaultID int64
+	if err := s.db.QueryRow(`
+		SELECT id FROM provider_accounts WHERE provider = 'anthropic' AND name = 'default'
+	`).Scan(&defaultID); err != nil {
+		return fmt.Errorf("failed to resolve default anthropic account: %w", err)
+	}
+	s.anthropicDefaultAccountID.Store(defaultID)
+	// The login ~/.claude was last signed in to may own another row (see
+	// EnsureAnthropicAccount); it stays the System default across restarts.
+	if v, err := s.GetSetting(anthropicDefaultAccountSetting); err == nil && v != "" {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+			var exists int
+			if s.db.QueryRow(`SELECT COUNT(*) FROM provider_accounts WHERE id = ? AND provider = 'anthropic'`, id).Scan(&exists) == nil && exists == 1 {
+				s.anthropicDefaultAccountID.Store(id)
+			}
+		}
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin anthropic account migration: %w", err)
+	}
+	for _, table := range []string{"anthropic_snapshots", "anthropic_reset_cycles"} {
+		_, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN account_id INTEGER NOT NULL DEFAULT 0`)
+		switch {
+		case err == nil, strings.Contains(err.Error(), "duplicate column name"):
+		case strings.Contains(err.Error(), "no such table"):
+			continue
+		default:
+			tx.Rollback()
+			return fmt.Errorf("failed to add account_id to %s: %w", table, err)
+		}
+		// Rows from before this column, and rows an older build writes after
+		// a downgrade, have account_id 0. Older builds track only the login
+		// signed in to ~/.claude, which is the saved System default (after a
+		// /login switch not necessarily the row named "default"). This build
+		// never writes 0.
+		if _, err := tx.Exec(`UPDATE `+table+` SET account_id = ? WHERE account_id = 0`, s.anthropicDefaultAccountID.Load()); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to backfill %s account_id: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit anthropic account migration: %w", err)
+	}
+
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_anthropic_snapshots_account ON anthropic_snapshots(account_id, captured_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_anthropic_cycles_account ON anthropic_reset_cycles(account_id, quota_name, cycle_start)`,
+		`CREATE INDEX IF NOT EXISTS idx_anthropic_cycles_active_account ON anthropic_reset_cycles(account_id, quota_name) WHERE cycle_end IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_provider_accounts_external ON provider_accounts(provider, external_id)`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "no such table") {
+			return fmt.Errorf("failed anthropic account index migration: %w", err)
+		}
+	}
+	return nil
+}
+
+// AnthropicDefaultAccountID is the provider_accounts id of the System default
+// Claude login.
+func (s *Store) AnthropicDefaultAccountID() int64 {
+	return s.anthropicDefaultAccountID.Load()
+}
+
+// anthropicAccount maps 0 (unset) to the default account.
+func (s *Store) anthropicAccount(accountID int64) int64 {
+	if accountID <= 0 {
+		return s.anthropicDefaultAccountID.Load()
+	}
+	return accountID
 }

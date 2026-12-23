@@ -33,6 +33,7 @@ func TestForkSchemaMigrationRunsOutsideUpstreamMigration(t *testing.T) {
 			cycle_start TEXT NOT NULL,
 			cycle_end TEXT
 		)`,
+		`CREATE TABLE antigravity_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, captured_at TEXT NOT NULL)`,
 		`CREATE TABLE openrouter_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT)`,
 	)
 
@@ -50,12 +51,12 @@ func TestForkSchemaMigrationRunsOutsideUpstreamMigration(t *testing.T) {
 		}
 	}
 
-	assertColumn(false, "anthropic_snapshots", "account_id")
+	assertColumn(false, "antigravity_snapshots", "account_id")
 	assertColumn(false, "openrouter_snapshots", "account_balance")
 	if err := s.migrateForkOverlaySchema(); err != nil {
 		t.Fatalf("migrateForkOverlaySchema: %v", err)
 	}
-	assertColumn(true, "anthropic_snapshots", "account_id")
+	assertColumn(true, "antigravity_snapshots", "account_id")
 	assertColumn(true, "openrouter_snapshots", "account_balance")
 
 	if err := s.migrateForkOverlaySchema(); err != nil {

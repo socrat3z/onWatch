@@ -1,7 +1,7 @@
 // onWatch Fork Overlay JavaScript Extensions
 // Isolates fork-specific multi-account UI, data freshness indicators, and masonry layout.
 
-// ── Shared account picker (Anthropic + Antigravity) ───────────────────────
+// ── Fork account picker (Antigravity) ───────────────────────
 function providerAccountParam(provider) {
   const id = State.providerAccount[provider];
   return id ? `&account=${encodeURIComponent(id)}` : '';
@@ -76,6 +76,7 @@ function renderProviderAccountNote(provider, account) {
 }
 
 async function loadProviderAccounts(provider) {
+  if (provider !== 'antigravity') return; // other providers have stock pickers
   try {
     const res = await authFetch(`${API_BASE}/api/accounts?provider=${encodeURIComponent(provider)}`);
     if (!res.ok) return;
@@ -98,7 +99,7 @@ function renderProviderAccountPicker() {
   // One account still shows its name and stays renameable - the first account a
   // user names was previously invisible until a second one existed. Zero
   // accounts adds nothing.
-  if ((provider !== 'anthropic' && provider !== 'antigravity') || accounts.length === 0) {
+  if (provider !== 'antigravity' || accounts.length === 0) {
     dropdown.style.display = 'none';
     renderProviderAccountNote(provider, null);
     return;
@@ -358,7 +359,6 @@ function buildFreshnessBanner(entries) {
 // still need their own single-account branches below, because only they group
 // insights and history per account as well.
 const MULTI_ACCOUNT_PROVIDER_KEYS = {
-  anthropic: 'anthropicAccounts',
   antigravity: 'antigravityAccounts',
   codex: 'codexAccounts',
   minimax: 'minimaxAccounts',

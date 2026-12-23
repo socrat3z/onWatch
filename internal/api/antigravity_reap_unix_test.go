@@ -27,7 +27,7 @@ func TestAgySessionCleanupReapsProcess(t *testing.T) {
 			}
 			t.Cleanup(func() {
 				if cmd.ProcessState == nil {
-					killAgyTree(cmd.Process)
+					killAgyTree(cmd.Process, false)
 					_ = cmd.Wait()
 				}
 			})

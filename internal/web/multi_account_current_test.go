@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 	"time"
 
@@ -99,10 +98,6 @@ func TestCurrentAntigravityUsesCanonicalAccountAwarePayload(t *testing.T) {
 	if !foundReset {
 		t.Errorf("Claude quota with reset fields missing: %+v", quotas)
 	}
-}
-
-func itoa(id int64) string {
-	return strconv.FormatInt(id, 10)
 }
 
 func currentResponse(t *testing.T, h *Handler, target string) map[string]interface{} {

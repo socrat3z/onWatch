@@ -104,6 +104,31 @@ var (
 	initialPIDFilePath = filepath.Join(defaultPIDDir(), "onwatch.pid")
 )
 
+// shouldHandOffToLaunchd reports whether a CLI start on macOS should go through
+// the installed LaunchAgent instead of starting a daemon of its own. The
+// launchd job itself and foreground runs (--debug, --debugstdout) start
+// normally: a foreground run is an explicit request for a process attached to
+// this terminal.
+func shouldHandOffToLaunchd(testMode, underLaunchd bool) bool {
+	if runtime.GOOS != "darwin" || testMode || underLaunchd {
+		return false
+	}
+	if hasFlag("--debug") || hasFlag("--debugstdout") {
+		return false
+	}
+	return autostartInstalled()
+}
+
+// handOffToLaunchd restarts the LaunchAgent job, so a plain `onwatch` replaces
+// a running daemon just as it does without launchd.
+func handOffToLaunchd() error {
+	if err := autostartRestart(); err != nil {
+		return fmt.Errorf("restart via launchd: %w", err)
+	}
+	fmt.Println("onWatch restarted (managed by launchd)")
+	return nil
+}
+
 // hasFlag checks if a flag exists anywhere in os.Args[1:].
 func hasFlag(flag string) bool {
 	for _, arg := range os.Args[1:] {
@@ -769,6 +794,14 @@ func run() error {
 		return nil
 	}
 
+	// Before loading provider credentials or taking over the PID file, hand
+	// production starts to the installed LaunchAgent. The launchd job itself
+	// still takes over from a previous standalone instance.
+	underLaunchd := service.UnderSupervisor()
+	if shouldHandOffToLaunchd(testMode, underLaunchd) {
+		return handOffToLaunchd()
+	}
+
 	// Memory tuning: GOMEMLIMIT triggers MADV_DONTNEED which actually shrinks RSS.
 	// Without this, Go uses MADV_FREE on macOS - pages are reclaimable but still
 	// counted in RSS, causing a permanent ratchet effect.
@@ -813,12 +846,15 @@ func run() error {
 		}
 	}
 
-	isDaemonChild := os.Getenv("_ONWATCH_DAEMON") == "1"
-	// launchd (or the Windows auto-start supervisor) owns the process: forking
-	// into the background would make it think the job died and relaunch it in
-	// a loop.
-	underLaunchd := service.UnderSupervisor()
+	// Anthropic profile accounts: seed <data dir>/anthropic-profiles from
+	// ANTHROPIC_TOKEN_<NAME>, then load every profile file. They are polled
+	// next to the System default login (or alone, as in Docker).
+	anthropicProfilesDir := agent.AnthropicProfilesDir(filepath.Dir(cfg.DBPath))
+	agent.SeedAnthropicProfilesFromEnv(anthropicProfilesDir, os.Environ(), preflightLogger)
+	anthropicProfiles := agent.LoadAnthropicProfiles(anthropicProfilesDir, preflightLogger)
+	cfg.AnthropicHasAccounts = len(anthropicProfiles) > 0
 
+	isDaemonChild := os.Getenv("_ONWATCH_DAEMON") == "1"
 	// Write early diagnostic to stderr (inherited log file fd) BEFORE slog is configured.
 	// If the daemon child crashes during init, this ensures the log file isn't empty.
 	if isDaemonChild {
@@ -832,7 +868,7 @@ func run() error {
 	// No-op if not under systemd or already up to date.
 	update.MigrateSystemdUnit(slog.Default())
 
-	// Stop any previous instance (parent does this, daemon child skips it)
+	// Stop any previous instance (parent does this, daemon child skips it).
 	if !isDaemonChild {
 		stopPreviousInstance(cfg.Port, testMode)
 		_ = stopMenubarProcess(testMode)
@@ -1118,7 +1154,7 @@ func run() error {
 	}
 
 	var anthropicClient *api.AnthropicClient
-	if cfg.HasProvider("anthropic") {
+	if cfg.AnthropicToken != "" {
 		anthropicClient = api.NewAnthropicClient(cfg.AnthropicToken, logger)
 		logger.Info("Anthropic API client configured")
 	}
@@ -1310,6 +1346,7 @@ func run() error {
 
 	var anthropicAg *agent.AnthropicAgent
 	forkManagers := setupForkAccountManagers(cfg, db, logger)
+	var anthropicLogins *agent.AnthropicAccountPoller
 	if anthropicClient != nil {
 		// Load provider settings from DB (overrides .env)
 		if db != nil {
@@ -1332,9 +1369,16 @@ func run() error {
 		anthropicSource := cfg.AnthropicSource
 		logger.Info("Anthropic data source configured", "source", anthropicSource)
 
+		// Claude logins in other config dirs (ANTHROPIC_CONFIG_DIRS) get the
+		// statusline hook too, so their sessions report like ~/.claude's.
+		anthropicConfigDirs := agent.ValidAnthropicConfigDirs(cfg.AnthropicConfigDirs, logger)
+
 		// Set up statusline bridge for "auto" and "statusline" modes
 		if anthropicSource == "auto" || anthropicSource == "statusline" {
+			agent.SetStatuslineBridgeConfigDirs(anthropicConfigDirs)
 			agent.SetupStatuslineBridge(logger)
+		} else if len(anthropicConfigDirs) > 0 {
+			logger.Warn("ANTHROPIC_CONFIG_DIRS needs ANTHROPIC_SOURCE=auto or statusline; ignored in api mode")
 		}
 
 		anthropicSm := agent.NewSessionManager(db, "anthropic", idleTimeout, logger)
@@ -1350,9 +1394,38 @@ func run() error {
 			})
 		}
 
+		// In "api" mode the router only notices a /login switch in ~/.claude,
+		// so each account keeps its own history. That needs the token to be
+		// ~/.claude's own, so an explicit ANTHROPIC_TOKEN skips it.
+		if anthropicSource == "api" && cfg.AnthropicAutoToken {
+			anthropicAg.SetAccountRouter(agent.NewAnthropicAccountRouter(db, logger))
+		}
+
 		// Enable statusline bridge for "auto" and "statusline" modes
 		if anthropicSource == "auto" || anthropicSource == "statusline" {
 			anthropicAg.EnableStatuslineBridge()
+			// Every Claude login's sessions write the statusline; keep each
+			// login's samples on its own account (read-only for non-default).
+			anthropicRouter := agent.NewAnthropicAccountRouter(db, logger)
+			// An explicit ANTHROPIC_TOKEN polled through the API is that
+			// token's account whoever is signed in to ~/.claude; statusline
+			// data is always ~/.claude's own login.
+			anthropicRouter.SetFollowDefaultLogin(cfg.AnthropicAutoToken || anthropicSource == "statusline")
+			anthropicAg.SetAccountRouter(anthropicRouter)
+			agent.RegisterAnthropicConfigDirs(anthropicRouter, anthropicConfigDirs, logger)
+			// Quotas only the usage API reports (Weekly Fable on Max) need
+			// API polls for those logins too. Their tokens are only read,
+			// never refreshed or written; "statusline" mode makes no API
+			// calls at all, so this runs in "auto" only.
+			if anthropicSource == "auto" {
+				loginClient := api.NewAnthropicClient("", logger)
+				anthropicLogins = agent.NewAnthropicAccountPoller(anthropicRouter, logger,
+					api.ReadAnthropicConfigDirCredentials,
+					func(ctx context.Context, token string) (*api.AnthropicQuotaResponse, error) {
+						loginClient.SetToken(token)
+						return loginClient.FetchQuotas(ctx)
+					})
+			}
 			// In "statusline" mode, disable hybrid API polling since no API
 			// credentials are configured. Hybrid only works in "auto" mode.
 			// SetAPIPollingDisabled(true) also blocks the stale-statusline
@@ -1382,6 +1455,47 @@ func run() error {
 				}
 			}
 		}
+	}
+
+	// One agent per Anthropic profile account, each with its own client,
+	// tracker and credentials file. A profile holding a token of a Claude
+	// login on this machine, or the same tokens as another profile, is
+	// skipped: refreshing it would sign that login out or break the other.
+	// The same check runs again before every refresh, since an overlap can
+	// appear after startup. Local credentials are only read here.
+	localAnthropicTokens := func() []string {
+		toks := []string{cfg.AnthropicToken}
+		if c := api.DetectAnthropicCredentials(logger); c != nil {
+			toks = append(toks, c.AccessToken, c.RefreshToken)
+		}
+		if dirs, err := db.AnthropicConfigDirs(); err == nil {
+			for _, dir := range dirs {
+				if c, err := api.ReadAnthropicConfigDirCredentials(dir); err == nil && c != nil {
+					toks = append(toks, c.AccessToken, c.RefreshToken)
+				}
+			}
+		}
+		return toks
+	}
+	if len(anthropicProfiles) > 0 {
+		anthropicProfiles = agent.SkipLocalLoginProfiles(anthropicProfiles, localAnthropicTokens(), logger)
+		anthropicProfiles = agent.DropDuplicateAnthropicProfiles(anthropicProfiles, logger)
+	}
+	var anthropicProfileAgs []*agent.AnthropicAgent
+	var anthropicProfileTrs []*tracker.AnthropicTracker
+	for _, prof := range anthropicProfiles {
+		profAg, profTr, err := agent.NewAnthropicProfileAgent(prof, db, cfg.PollInterval, logger)
+		if err != nil {
+			logger.Error("Failed to set up Anthropic profile account", "account", prof.Name, "error", err)
+			continue
+		}
+		profAg.SetRefreshGuard(agent.AnthropicProfileRefreshGuard(prof, anthropicProfiles, localAnthropicTokens, logger))
+		anthropicProfileAgs = append(anthropicProfileAgs, profAg)
+		anthropicProfileTrs = append(anthropicProfileTrs, profTr)
+		logger.Info("Anthropic profile account configured", "account", prof.Name, "account_id", profAg.AccountID())
+	}
+	if cfg.AnthropicHasAccounts && len(anthropicProfileAgs) == 0 {
+		cfg.WithWrite(func() { cfg.AnthropicHasAccounts = false })
 	}
 
 	// Create Copilot tracker
@@ -1633,6 +1747,12 @@ func run() error {
 		anthropicAg.SetNotifier(notifier)
 	}
 	forkManagers.SetNotifier(notifier)
+	if anthropicLogins != nil {
+		anthropicLogins.SetNotifier(notifier)
+	}
+	for _, profAg := range anthropicProfileAgs {
+		profAg.SetNotifier(notifier)
+	}
 	if copilotAg != nil {
 		copilotAg.SetNotifier(notifier)
 	}
@@ -1704,6 +1824,16 @@ func run() error {
 	}
 	if anthropicAg != nil {
 		anthropicAg.SetPollingCheck(func() bool { return isPollingEnabled("anthropic") })
+		if anthropicLogins != nil {
+			anthropicLogins.SetPollingCheck(func() bool { return isPollingEnabled("anthropic") })
+		}
+		// Auto quota-starter (Beta, issue #162): read fresh from provider_settings
+		// each poll so the dashboard toggle needs no restart; falls back to
+		// ANTHROPIC_AUTO_START_5H.
+		anthropicAg.SetAutoStartCheck(anthropicAutoStartCheck(cfg, db))
+	}
+	for _, profAg := range anthropicProfileAgs {
+		profAg.SetPollingCheck(func() bool { return isPollingEnabled("anthropic") })
 	}
 	if copilotAg != nil {
 		copilotAg.SetPollingCheck(func() bool { return isPollingEnabled("copilot") })
@@ -1744,30 +1874,7 @@ func run() error {
 		// each poll, so a dashboard toggle takes effect without a daemon restart.
 		// Falls back to the env defaults. The agent fires when it observes a window
 		// in the unstarted state (reset countdown pinned at ~the full window).
-		codexMgr.SetAutoStartCheck(func(quotaName string) bool {
-			field := ""
-			fallback := false
-			switch quotaName {
-			case "five_hour":
-				field, fallback = "auto_start_5h", cfg.CodexAutoStart5h
-			case "seven_day":
-				field, fallback = "auto_start_7d", cfg.CodexAutoStart7d
-			default:
-				return false
-			}
-			v, err := db.GetSetting("provider_settings")
-			if err == nil && v != "" {
-				var ps map[string]map[string]interface{}
-				if json.Unmarshal([]byte(v), &ps) == nil {
-					if codex, ok := ps["codex"]; ok {
-						if setting, ok := codex[field].(string); ok && setting != "" {
-							return setting == "on"
-						}
-					}
-				}
-			}
-			return fallback
-		})
+		codexMgr.SetAutoStartCheck(codexAutoStartCheck(cfg, db))
 	}
 	if antigravityAg != nil {
 		antigravityAg.SetPollingCheck(func() bool { return isPollingEnabled("antigravity") })
@@ -1889,6 +1996,13 @@ func run() error {
 	if anthropicTr != nil {
 		anthropicTr.SetOnReset(func(quotaName string) {
 			notifier.Check(notify.QuotaStatus{Provider: "anthropic", QuotaKey: quotaName, ResetOccurred: true})
+		})
+	}
+	for i, profTr := range anthropicProfileTrs {
+		accountKey := fmt.Sprint(anthropicProfileAgs[i].AccountID())
+		label := anthropicProfileAgs[i].AccountLabel()
+		profTr.SetOnReset(func(quotaName string) {
+			notifier.Check(notify.QuotaStatus{Provider: "anthropic", QuotaKey: quotaName, AccountID: accountKey, AccountLabel: label, ResetOccurred: true})
 		})
 	}
 	if copilotTr != nil {
@@ -2040,8 +2154,15 @@ func run() error {
 	if zaiAg != nil {
 		agentMgr.RegisterFactory("zai", func() (agent.AgentRunner, error) { return zaiAg, nil })
 	}
-	if anthropicAg != nil {
-		agentMgr.RegisterFactory("anthropic", func() (agent.AgentRunner, error) { return anthropicAg, nil })
+	if anthropicAg != nil || len(anthropicProfileAgs) > 0 {
+		runner := &agent.AnthropicRunner{Logins: anthropicLogins}
+		if anthropicAg != nil {
+			runner.Agent = anthropicAg
+		}
+		for _, profAg := range anthropicProfileAgs {
+			runner.Profiles = append(runner.Profiles, profAg)
+		}
+		agentMgr.RegisterFactory("anthropic", func() (agent.AgentRunner, error) { return runner, nil })
 	}
 	if copilotAg != nil {
 		agentMgr.RegisterFactory("copilot", func() (agent.AgentRunner, error) { return copilotAg, nil })
@@ -2161,6 +2282,17 @@ func run() error {
 	// Create login rate limiter for brute force protection
 	loginRateLimiter := web.NewLoginRateLimiter(1000)
 	handler.SetRateLimiter(loginRateLimiter)
+
+	// The login rate limiter keys on the client IP. X-Forwarded-For/X-Real-Ip
+	// are honored only from loopback or ONWATCH_TRUSTED_PROXY_CIDRS peers, in
+	// either auth mode. An invalid list trusts no remote proxy (fail closed).
+	if len(cfg.TrustedProxyCIDRs) > 0 {
+		if nets, err := config.ParseTrustedProxyCIDRs(cfg.TrustedProxyCIDRs); err != nil {
+			logger.Warn("ignoring invalid ONWATCH_TRUSTED_PROXY_CIDRS for client IP detection", "error", err)
+		} else {
+			web.SetTrustedProxyNetworks(nets)
+		}
+	}
 
 	// Trusted reverse-proxy auth mode (issue #83): validated at config load,
 	// re-checked here so a parse failure can never silently disable auth.
@@ -2305,6 +2437,35 @@ func runStop(testMode bool) error {
 
 	if productionPIDFileOffLimits() {
 		fmt.Printf("No running %s instance found\n", label)
+		return nil
+	}
+
+	if runtime.GOOS == "darwin" && !testMode && autostartInstalled() {
+		loaded, err := probeLaunchAgent()
+		if err != nil {
+			return fmt.Errorf("stop via launchd: %w", err)
+		}
+		if loaded {
+			if err := stopLaunchAgent(); err != nil {
+				return fmt.Errorf("stop via launchd: %w", err)
+			}
+			fmt.Println("Stopped onwatch via launchd")
+			// A standalone instance started outside launchd can run next to a
+			// loaded but idle job. Bootout leaves it alone, so stop it too.
+			if pid, running := orphanDaemonPID(); running {
+				if !stopOrphanDaemon(pid) {
+					return fmt.Errorf("could not stop standalone onwatch (PID %d)", pid)
+				}
+				fmt.Printf("Stopped standalone onwatch (PID %d)\n", pid)
+			}
+		} else if pid, running := orphanDaemonPID(); running {
+			if !stopOrphanDaemon(pid) {
+				return fmt.Errorf("could not stop standalone onwatch (PID %d)", pid)
+			}
+			fmt.Printf("Stopped standalone onwatch (PID %d)\n", pid)
+		} else {
+			fmt.Println("No running onwatch instance found")
+		}
 		return nil
 	}
 
@@ -2643,7 +2804,9 @@ func runUpdate() error {
 
 	// Always leave onWatch running the new binary - including when it was not
 	// running before, which is the common case after a reboot.
-	restartAfterUpdate()
+	if err := restartAfterUpdate(); err != nil {
+		return fmt.Errorf("update installed, but restart failed: %w", err)
+	}
 
 	// An update is also the moment to notice that nothing would have brought
 	// onWatch back after that reboot.
@@ -2719,7 +2882,7 @@ func printBanner(cfg *config.Config, version string) {
 	if cfg.HasProvider("zai") {
 		fmt.Printf("Z.ai API Key:      %s\n", redactAPIKey(cfg.ZaiAPIKey))
 	}
-	if cfg.HasProvider("anthropic") {
+	if cfg.AnthropicToken != "" {
 		label := "Anthropic Token:   "
 		if cfg.AnthropicAutoToken {
 			label = "Anthropic (auto):  "
@@ -2820,6 +2983,8 @@ func printHelp() {
 	fmt.Println("  ZAI_BASE_URL           Z.ai base URL (default: https://api.z.ai/api)")
 	fmt.Println("  ZAI_REGION             Z.ai region: global or cn (default: global)")
 	fmt.Println("  ANTHROPIC_TOKEN         Anthropic token (auto-detected if not set)")
+	fmt.Println("  ANTHROPIC_TOKEN_<NAME>  Extra Anthropic account (optional ANTHROPIC_REFRESH_TOKEN_<NAME>)")
+	fmt.Println("  ANTHROPIC_CONFIG_DIRS   Extra Claude config dirs (CLAUDE_CONFIG_DIR logins), comma-separated")
 	fmt.Println("  COPILOT_TOKEN           GitHub Copilot token (PAT with copilot scope)")
 	fmt.Println("  CODEX_TOKEN             Codex OAuth token (recommended; required for Codex-only)")
 	fmt.Println("  MINIMAX_API_KEY         MiniMax API key")
@@ -2835,8 +3000,8 @@ func printHelp() {
 	fmt.Println("  MISTRAL_BROWSER_PROFILE Browser profile path/name; optional ::container=ID")
 	fmt.Println("  MISTRAL_RETENTION      How long Mistral history is kept (default 2160h; 0 disables)")
 	fmt.Println("  OLLAMA_API_KEY          Ollama Cloud API key (ollama.com/settings/keys)")
-	fmt.Println("  OLLAMA_MONTHLY_LIMIT    Ollama included usage cap in USD (0 = derive from plan)")
-	fmt.Println("  OLLAMA_RESET_DAY        Ollama reset day of month (1-31; 0 = account anniversary)")
+	fmt.Println("  OLLAMA_MONTHLY_LIMIT    Override monthly included-credit limit in USD (0 = API; legacy windows unaffected)")
+	fmt.Println("  OLLAMA_RESET_DAY        Override monthly credit reset day, 1-31, 00:00 UTC (0 = API; legacy unaffected)")
 	fmt.Println("  META_API_KEY            Meta Muse API key (auto-detected from `muse login` if unset)")
 	fmt.Println("  META_MUSE_MODEL         Muse usage-probe model (default: muse-spark-1.3)")
 	fmt.Println("  MUSE_BASE_URL           Muse API base URL (default: https://api.meta.ai)")

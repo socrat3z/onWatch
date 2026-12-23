@@ -28,6 +28,10 @@ type NotificationEngine struct {
 
 	// now is overridable in tests so cooldown behaviour is deterministic.
 	now func() time.Time
+
+	// beforeSMTPHealWrite, when set by tests, runs between ConfigureSMTP's
+	// read of the smtp setting and its self-heal write. Nil in production.
+	beforeSMTPHealWrite func()
 }
 
 // NotificationConfig holds threshold and delivery settings.
@@ -73,6 +77,7 @@ type QuotaStatus struct {
 	Provider      string
 	QuotaKey      string
 	AccountID     string // For multi-account providers (e.g., Codex)
+	AccountLabel  string // Names the account in the alert text; empty keeps the old text
 	Utilization   float64
 	Limit         float64
 	ResetOccurred bool
@@ -230,6 +235,52 @@ type smtpSettingsJSON struct {
 	To          string `json:"to"`
 }
 
+const (
+	// maxStoredSMTPSecretLen bounds the stored SMTP password. Older releases
+	// wrapped it in one more encryption layer on every Settings save (about
+	// 4/3 growth per layer), so values of tens of KB exist in the field and
+	// must still heal. 1 MiB covers about 30 layers; peeling it allocates a
+	// few MB once. Anything larger is refused with a request to re-enter.
+	maxStoredSMTPSecretLen = 1 << 20
+	// maxSMTPPasswordLayers bounds nested-decryption work. The size cap
+	// already limits real values to about 30 layers.
+	maxSMTPPasswordLayers = 64
+)
+
+// DecryptSMTPPassword unwraps nested AES-GCM layers from a stored SMTP
+// password, trying key and then legacyKey for each layer. It returns the
+// innermost value it can read, the number of layers removed, and whether the
+// legacy key was needed. A value that does not decrypt is returned as-is with
+// zero layers (a plaintext password). GCM authentication means a real
+// password never decrypts by accident.
+func DecryptSMTPPassword(value, key, legacyKey string) (string, int, bool) {
+	return decryptSMTPPasswordLayers(value, key, legacyKey, maxSMTPPasswordLayers)
+}
+
+// decryptSMTPPasswordLayers is DecryptSMTPPassword with the layer limit as a
+// parameter, so tests can exercise the cap.
+func decryptSMTPPasswordLayers(value, key, legacyKey string, maxLayers int) (string, int, bool) {
+	layers := 0
+	usedLegacy := false
+	for layers < maxLayers && len(value) > 24 {
+		decrypted, err := Decrypt(value, key)
+		if err != nil {
+			if legacyKey == "" || legacyKey == key {
+				break
+			}
+			legacyDecrypted, legacyErr := Decrypt(value, legacyKey)
+			if legacyErr != nil {
+				break
+			}
+			decrypted = legacyDecrypted
+			usedLegacy = true
+		}
+		value = decrypted
+		layers++
+	}
+	return value, layers, usedLegacy
+}
+
 // ConfigureSMTP initializes or updates the SMTP mailer from DB settings.
 // The handler stores SMTP config as a single JSON blob under key "smtp".
 func (e *NotificationEngine) ConfigureSMTP() error {
@@ -270,44 +321,59 @@ func (e *NotificationEngine) ConfigureSMTP() error {
 		}
 	}
 
-	// Decrypt SMTP password if encrypted.
-	// Migration path: if current key fails, try legacy key and re-encrypt with current key.
+	// Decrypt SMTP password if encrypted. A value can be nested: older
+	// releases re-encrypted the stored ciphertext on every Settings save that
+	// left the password blank, and on admin password changes. Unwrapping only
+	// the outer layer handed the remaining ciphertext to the server as the
+	// password, an oversized AUTH PLAIN line that servers reject with "500
+	// 5.5.2 Line too long". Peel every layer and store the result as one.
 	password := s.Password
 	e.mu.RLock()
 	key := e.encryptionKey
 	legacyKey := e.legacyEncryptionKey
 	e.mu.RUnlock()
 
+	if len(password) > maxStoredSMTPSecretLen {
+		e.mu.Lock()
+		e.mailer = nil
+		e.mu.Unlock()
+		if e.logger != nil {
+			e.logger.Error("SMTP disabled: stored password is corrupt; re-enter it in Settings",
+				"bytes", len(password))
+		}
+		return fmt.Errorf("notify.ConfigureSMTP: stored SMTP password is %d bytes, which is not a valid credential; re-enter it in Settings", len(password))
+	}
+
 	if key != "" && password != "" && len(password) > 24 {
-		// Try current key first.
-		if decrypted, err := Decrypt(password, key); err == nil {
-			password = decrypted
-		} else {
-			migrated := false
-			if legacyKey != "" && legacyKey != key {
-				if legacyPlaintext, legacyErr := Decrypt(password, legacyKey); legacyErr == nil {
-					if reEncrypted, reEncErr := Encrypt(legacyPlaintext, key); reEncErr == nil {
-						s.Password = reEncrypted
-						smtpJSONUpdated, marshalErr := json.Marshal(s)
-						if marshalErr == nil {
-							if saveErr := e.store.SetSetting("smtp", string(smtpJSONUpdated)); saveErr != nil {
-								e.logger.Warn("failed to persist migrated SMTP password", "error", saveErr)
-							} else {
-								e.logger.Info("migrated legacy SMTP password encryption to current key")
-								migrated = true
-							}
-						} else {
-							e.logger.Warn("failed to marshal SMTP settings during migration", "error", marshalErr)
-						}
-					} else {
-						e.logger.Warn("failed to re-encrypt SMTP password during migration", "error", reEncErr)
+		plaintext, layers, usedLegacy := DecryptSMTPPassword(password, key, legacyKey)
+		password = plaintext
+		if layers == 0 {
+			// Decrypt failure can still mean plaintext or invalid ciphertext.
+			e.logger.Debug("SMTP password decryption failed (may be plaintext)")
+		} else if layers > 1 || usedLegacy {
+			if reEncrypted, reEncErr := Encrypt(plaintext, key); reEncErr == nil {
+				s.Password = reEncrypted
+				if smtpJSONUpdated, marshalErr := json.Marshal(s); marshalErr == nil {
+					if e.beforeSMTPHealWrite != nil {
+						e.beforeSMTPHealWrite()
 					}
-					password = legacyPlaintext
+					// Write only if the blob is still the one read above. A
+					// Settings save or admin password re-key may have replaced
+					// it meanwhile, possibly under a new key; overwriting that
+					// with a value derived from the stale read would lose it.
+					if saved, saveErr := e.store.CompareAndSetSetting("smtp", smtpJSON, string(smtpJSONUpdated)); saveErr != nil {
+						e.logger.Warn("failed to persist normalized SMTP password", "error", saveErr)
+					} else if !saved {
+						e.logger.Info("skipped SMTP password normalization: settings changed concurrently")
+					} else {
+						e.logger.Info("normalized stored SMTP password to a single current-key layer",
+							"layers_removed", layers, "legacy_key", usedLegacy)
+					}
+				} else {
+					e.logger.Warn("failed to marshal SMTP settings during normalization", "error", marshalErr)
 				}
-			}
-			if !migrated {
-				// Decrypt failure can still mean plaintext or invalid ciphertext.
-				e.logger.Debug("SMTP password decryption failed (may be plaintext)", "error", err)
+			} else {
+				e.logger.Warn("failed to re-encrypt SMTP password", "error", reEncErr)
 			}
 		}
 	}
@@ -735,16 +801,20 @@ func titleCase(s string) string {
 
 // buildSubject creates the email subject line.
 func (e *NotificationEngine) buildSubject(status QuotaStatus, notifType string) string {
+	provider := titleCase(status.Provider)
+	if label := strings.TrimSpace(status.AccountLabel); label != "" {
+		provider += " (" + label + ")"
+	}
 	switch notifType {
 	case "critical":
 		return fmt.Sprintf("[CRITICAL] %s quota %s at %.1f%%",
-			titleCase(status.Provider), status.QuotaKey, status.Utilization)
+			provider, status.QuotaKey, status.Utilization)
 	case "warning":
 		return fmt.Sprintf("[WARNING] %s quota %s at %.1f%%",
-			titleCase(status.Provider), status.QuotaKey, status.Utilization)
+			provider, status.QuotaKey, status.Utilization)
 	case "reset":
 		return fmt.Sprintf("[RESET] %s quota %s has been reset",
-			titleCase(status.Provider), status.QuotaKey)
+			provider, status.QuotaKey)
 	default:
 		return fmt.Sprintf("[%s] %s quota %s", notifType, status.Provider, status.QuotaKey)
 	}
@@ -754,7 +824,12 @@ func (e *NotificationEngine) buildSubject(status QuotaStatus, notifType string) 
 func (e *NotificationEngine) buildBody(status QuotaStatus, notifType string) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Provider: %s\n", status.Provider))
-	if label := e.accountLabel(status.Provider, status.AccountID); label != "" {
+	// Anthropic names accounts itself and leaves the label empty for one login.
+	label := strings.TrimSpace(status.AccountLabel)
+	if label == "" && status.Provider != "anthropic" {
+		label = e.accountLabel(status.Provider, status.AccountID)
+	}
+	if label != "" {
 		sb.WriteString(fmt.Sprintf("Account: %s\n", label))
 	}
 	sb.WriteString(fmt.Sprintf("Quota: %s\n", status.QuotaKey))
@@ -1007,13 +1082,21 @@ func (e *NotificationEngine) ConfigureWebhook() error {
 	return nil
 }
 
-// StarterEvent describes a Codex auto quota-starter outcome.
+// StarterEvent describes an auto quota-starter outcome (Codex, Anthropic).
 type StarterEvent struct {
 	Provider  string
 	QuotaKey  string
 	AccountID string
 	Success   bool
-	Detail    string // failure reason, or extra context on success
+	// Paused marks a failure that paused the starter rather than a ping
+	// that failed. It is still sent as starter_failure.
+	Paused bool
+	// Summary replaces the default first sentence of the message, and
+	// Outcome the default end of the title ("window started", "ping
+	// failed", "starter paused").
+	Summary string
+	Outcome string
+	Detail  string // failure reason, or extra context on success
 }
 
 // SendStarterEvent delivers an auto quota-starter outcome to the webhook channel.
@@ -1041,6 +1124,15 @@ func (e *NotificationEngine) SendStarterEvent(ev StarterEvent) {
 	if ev.Success {
 		title = fmt.Sprintf("[QUOTA STARTER] %s %s window started", titleCase(provider), ev.QuotaKey)
 		message = "The auto quota-starter ping started a new limit window."
+	} else if ev.Paused {
+		title = fmt.Sprintf("[QUOTA STARTER] %s %s starter paused", titleCase(provider), ev.QuotaKey)
+		message = "The auto quota-starter is paused."
+	}
+	if ev.Summary != "" {
+		message = ev.Summary
+	}
+	if ev.Outcome != "" {
+		title = fmt.Sprintf("[QUOTA STARTER] %s %s %s", titleCase(provider), ev.QuotaKey, ev.Outcome)
 	}
 	if ev.Detail != "" {
 		message = message + " " + ev.Detail
