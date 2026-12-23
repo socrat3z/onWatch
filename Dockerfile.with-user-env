@@ -68,33 +68,7 @@ RUN ./onwatch --version || echo "Cross-compiled binary, skipping version check"
 # Fixes permission errors with both bind mounts and named volumes
 RUN mkdir -p /data && chown 65532:65532 /data
 
-# Shell variant: Alpine-based image with /bin/sh for docker exec access.
-# Build with: docker build --target runtime-shell .
-# See: https://github.com/onllm-dev/onWatch/issues/34
-FROM alpine:3.21 AS runtime-shell
-
-RUN apk add --no-cache ca-certificates tzdata && \
-    addgroup -g 65532 -S nonroot && \
-    adduser -u 65532 -S -G nonroot -h /app nonroot
-
-ARG VERSION=dev
-LABEL maintainer="onllm-dev"
-LABEL description="onWatch - Lightweight API quota tracker (shell variant)"
-LABEL version="${VERSION:-dev}"
-
-WORKDIR /app
-COPY --from=builder /build/onwatch /app/onwatch
-COPY --from=builder --chown=65532:65532 /data /data
-
-EXPOSE 9211
-ENV ONWATCH_DB_PATH=/data/onwatch.db \
-    ONWATCH_PORT=9211 \
-    ONWATCH_LOG_LEVEL=info
-
-USER nonroot
-ENTRYPOINT ["/app/onwatch"]
-
-# Default runtime stage: includes the Antigravity CLI plus the Linux Secret
+# Runtime stage: includes the Antigravity CLI plus the Linux Secret
 # Service dependencies its login uses. agy publishes glibc Linux binaries, so
 # this stage intentionally uses Debian instead of distroless or Alpine.
 #
@@ -171,7 +145,7 @@ ENV ONWATCH_DB_PATH=/data/onwatch.db \
     ONWATCH_PORT=9211 \
     ONWATCH_LOG_LEVEL=info \
     AGY_CLI_DISABLE_AUTO_UPDATE=true \
-	CODEX_AUTH_ROOT=/auth/codex \
+    CODEX_AUTH_ROOT=/auth/codex \
     ANTIGRAVITY_AUTH_ROOT=/auth/antigravity \
     CODEX_HOME=/auth/codex/default \
     HOME=/home/nonroot \

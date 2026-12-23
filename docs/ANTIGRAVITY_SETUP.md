@@ -138,8 +138,6 @@ server required.
 ```bash
 # in .env
 COMPOSE_FILE=docker-compose.yml:docker-compose.override-with-user-env.yml
-ANTIGRAVITY_ENABLED=true
-ANTIGRAVITY_SOURCE=cli
 ```
 
 ```bash
@@ -150,14 +148,14 @@ docker compose up -d
 
 Antigravity has no login subcommand - it authenticates on first run. Copy the
 printed authorization URL into a browser, sign in, paste the returned code back
-into the terminal, then exit the CLI. The `agy-login` service gets only the two
-Antigravity volumes - no `.env`, no `/data`, and no other provider's tokens.
+into the terminal, then exit the CLI. The `agy-login` service gets only the
+`antigravity-auth` volume - no `.env`, no `/data`, and no other provider's tokens.
 
 **See [with-user-env Image](WITH_USER_ENV.md)** for the full guide, including
 [the Antigravity login flow](WITH_USER_ENV.md#antigravity), [the volume
 reference](WITH_USER_ENV.md#volume-reference), and [the measured resource
 budget](WITH_USER_ENV.md#measured-resource-budget) - which matters here, because
-`ANTIGRAVITY_SOURCE=cli` makes the daemon spawn a warm `agy` subprocess.
+the image always polls Antigravity through warm `agy` subprocesses.
 
 ### Host Language Server Fallback
 

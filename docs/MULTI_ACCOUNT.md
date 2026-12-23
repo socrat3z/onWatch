@@ -9,8 +9,7 @@ onWatch; see [Multiple Anthropic Accounts](ANTHROPIC_ACCOUNTS.md).) Each one dis
 accounts from a directory you control: one folder per account, holding exactly
 the credential file that provider's CLI already writes.
 
-> Running the fork's container image? The login commands that create these
-> folders for you live in [with-user-env Image](WITH_USER_ENV.md#multiple-accounts).
+> Running the fork's container image? How to add accounts there is covered in [with-user-env Image](WITH_USER_ENV.md#multiple-accounts).
 > This guide covers the model itself and the host install.
 
 ## Contents
@@ -232,11 +231,11 @@ It emits one startup `WARN` naming the setting and the reason:
 
 ## Limits and known trade-offs
 
-- **Antigravity memory**: onWatch keeps at most **one** warm `agy` process
-  (~190 MiB resident) regardless of account count, because two would not fit the
-  512M container budget. With two or more Antigravity accounts they trade that
-  slot, so each pays an `agy` cold start (~15s) per poll instead of reusing a
-  warm process. Polls are serialized, never concurrent.
+- **Antigravity memory**: onWatch keeps at most **two** warm `agy` processes
+  (~190 MiB resident each) by default. With more accounts than slots they evict
+  each other, and each pays an `agy` cold start (~15s) per poll. Raise
+  `ANTIGRAVITY_MAX_RESIDENT_SESSIONS` to the account count, and the memory limit
+  with it (768M in the container image). Polls are serialized, never concurrent.
 - **Combined views**: the homepage lists every account, but its widgets are
   current quotas only - history charts and insights stay on the provider view,
   one account at a time.
@@ -263,5 +262,4 @@ It emits one startup `WARN` naming the setting and the reason:
   discovered from disk - see [MiniMax Setup](MINIMAX_SETUP.md).
 - **Codex legacy profiles**, the older saved-credential mechanism that coexists
   with `CODEX_AUTH_ROOT` - see [Codex Setup](CODEX_SETUP.md).
-- **Container logins**, the `*-login` compose services that create these folders
-  for you - see [with-user-env Image](WITH_USER_ENV.md#multiple-accounts).
+- **Container setup**, including the `agy-login` compose service - see [with-user-env Image](WITH_USER_ENV.md#multiple-accounts).

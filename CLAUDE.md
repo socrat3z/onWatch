@@ -97,7 +97,7 @@ The Go pre-commit line above no longer covers these tests, so run `./app.sh --te
 
 **with-user-env image (fork-only):** `Dockerfile.with-user-env` + `docker-compose.override-with-user-env.yml` + `docker-entrypoint-with-user-env.sh` add the `agy` CLI for Antigravity, plus credential volumes for several Codex and Claude accounts. Rules when touching it:
 - No Codex or Claude Code CLI in the image (and no Bun/Node/npm): those accounts need only credential files or `.env` tokens, which upstream and `CODEX_AUTH_ROOT` read directly.
-- `agy` logs in through the isolated one-shot `agy-login` service (`docker compose --profile login run --rm agy-login`), which gets only the Antigravity volumes and deliberately no `env_file` and no `/data`.
+- `agy` logs in through the isolated one-shot `agy-login` service (`docker compose --profile login run --rm agy-login`), which gets only the `antigravity-auth` volume and deliberately no `env_file` and no `/data`.
 - The entrypoint allowlists exact login commands and exits 64 for anything else. Changing the allowlist means changing `scripts/test-entrypoint-dispatch.sh` in the same commit.
 - `agy` is pinned by version and SHA-512 in the `runtime` stage. Bumping it follows `docs/WITH_USER_ENV.md#updating-the-pinned-cli`.
 - A default Claude login left in `claude-auth` by an earlier image is still linked to `$HOME/.claude`; new Claude accounts use upstream profile accounts (`docs/WITH_USER_ENV.md#anthropic`).

@@ -88,6 +88,40 @@ expect_source() {
 }
 expect_source 'ln -sfn /auth/claude/default/.claude "$HOME/.claude"'
 expect_source 'exec /usr/local/bin/agy'
+
+echo
+echo "== former volume layouts are migrated once, and only when they hold a login =="
+eval "$(sed -n '/^migrate_once() {/,/^}/p' "$entrypoint")"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+check() {
+  what="$1"
+  shift
+  if "$@"; then
+    echo "ok:   $what"
+  else
+    echo "FAIL: $what" >&2
+    failures=$((failures + 1))
+  fi
+}
+mkdir -p "$tmp/legacy" "$tmp/auth"
+migrate_once "$tmp/legacy" "$tmp/auth/default/.gemini" "$tmp/auth/.migrated"
+check "an empty legacy volume creates no default account" test ! -e "$tmp/auth/default"
+check "an empty legacy volume leaves migration pending" test ! -e "$tmp/auth/.migrated"
+migrate_once "$tmp/missing" "$tmp/auth/default/.gemini" "$tmp/auth/.migrated"
+check "an unmounted legacy volume leaves migration pending" test ! -e "$tmp/auth/.migrated"
+echo login > "$tmp/legacy/token"
+migrate_once "$tmp/legacy" "$tmp/auth/default/.gemini" "$tmp/auth/.migrated"
+check "an existing login is copied to default" test -f "$tmp/auth/default/.gemini/token"
+check "the original stays as a recovery copy" test -f "$tmp/legacy/token"
+rm -rf "$tmp/auth/default"
+migrate_once "$tmp/legacy" "$tmp/auth/default/.gemini" "$tmp/auth/.migrated"
+check "a deleted default account stays deleted" test ! -e "$tmp/auth/default"
+mkdir -p "$tmp/kept/default"
+echo current > "$tmp/kept/default/auth.json"
+echo old > "$tmp/kept/auth.json"
+migrate_once "$tmp/kept/auth.json" "$tmp/kept/default/auth.json" "$tmp/kept/.migrated"
+check "an existing default login is not overwritten" grep -q current "$tmp/kept/default/auth.json"
 echo
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2

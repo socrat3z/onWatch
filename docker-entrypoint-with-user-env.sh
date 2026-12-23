@@ -81,16 +81,25 @@ esac
 # profile and GNOME Keyring its encrypted session state below HOME; the codex
 # and claude volumes hold credential files that onWatch reads and refreshes.
 mkdir -p /data /auth/codex /auth/claude /auth/antigravity /tmp/onwatch-runtime/antigravity
-# Idempotent, non-overwriting migration from the former one-account volume
-# layouts. Old files remain available as a recovery copy until a later release.
-if [ -f /auth/codex/auth.json ] && [ ! -e /auth/codex/default/auth.json ]; then
-  mkdir -p /auth/codex/default
-  cp -a /auth/codex/auth.json /auth/codex/default/
-  if [ -f /auth/codex/config.toml ]; then cp -a /auth/codex/config.toml /auth/codex/default/; fi
-fi
-if [ -f /auth/claude/.credentials.json ] && [ ! -e /auth/claude/default/.claude/.credentials.json ]; then mkdir -p /auth/claude/default/.claude && cp -a /auth/claude/.credentials.json /auth/claude/default/.claude/; fi
-if [ -d /legacy/antigravity-profile ] && [ ! -d /auth/antigravity/default/.gemini ]; then mkdir -p /auth/antigravity/default && cp -a /legacy/antigravity-profile /auth/antigravity/default/.gemini; fi
-if [ -d /legacy/antigravity-keyring ] && [ ! -d /auth/antigravity/default/.local/share/keyrings ]; then mkdir -p /auth/antigravity/default/.local/share && cp -a /legacy/antigravity-keyring /auth/antigravity/default/.local/share/keyrings; fi
+# Copy a login from the former one-account volume layouts, once. The old files
+# stay as a recovery copy, so without the marker a deleted `default` account
+# would come back on the next start. An empty source is skipped: Docker creates
+# the legacy mounts on a fresh install too, and copying one would register a
+# `default` account nobody logged in to.
+migrate_once() {
+  src="$1" dst="$2" marker="$3"
+  if [ -e "$marker" ] || [ ! -e "$src" ]; then return 0; fi
+  if [ -d "$src" ] && [ -z "$(ls -A "$src")" ]; then return 0; fi
+  if [ ! -e "$dst" ]; then
+    mkdir -p "$(dirname "$dst")"
+    cp -a "$src" "$dst"
+  fi
+  touch "$marker"
+}
+migrate_once /auth/codex/auth.json /auth/codex/default/auth.json /auth/codex/.migrated
+migrate_once /auth/claude/.credentials.json /auth/claude/default/.claude/.credentials.json /auth/claude/.migrated
+migrate_once /legacy/antigravity-profile /auth/antigravity/default/.gemini /auth/antigravity/.migrated-profile
+migrate_once /legacy/antigravity-keyring /auth/antigravity/default/.local/share/keyrings /auth/antigravity/.migrated-keyring
 # The login CLI gets $HOME=$target_home. Only the store roots exist at this
 # point, so the per-account directory has to be created here: the CLIs assume
 # an existing HOME and fail before the login prompt when it is missing.

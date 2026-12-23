@@ -6,10 +6,11 @@
 #   ./scripts/test-with-user-env-image.sh --all-arch # + a cross build for the other arch
 #
 # Set ONWATCH_SKIP_BUILD=1 when onwatch-with-user-env:test is already built
-# (CI builds it once with buildx, then runs these checks against it).
+# and only the checks should run.
 #
 # The cross build is build-only: it proves the TARGETARCH mapping resolves real
-# artifacts and checksums on both architectures without needing qemu.
+# artifacts and checksums. It needs emulation for the other arch (Docker Desktop
+# has it built in); CI runs these checks on a native runner per arch instead.
 set -euo pipefail
 
 # Git Bash / MSYS rewrites arguments that look like absolute Unix paths into
@@ -79,6 +80,19 @@ if docker run --rm "$image" agy install >/dev/null 2>&1; then
   exit 1
 fi
 echo "ok:   'agy install' rejected"
+
+echo "== a fresh install starts with no Antigravity account =="
+vol="onwatch-smoke-$$"
+trap 'docker volume rm -f "$vol-auth" "$vol-profile" "$vol-keyring" >/dev/null 2>&1 || true' EXIT
+docker run --rm -v "$vol-auth:/auth/antigravity" \
+  -v "$vol-profile:/legacy/antigravity-profile" \
+  -v "$vol-keyring:/legacy/antigravity-keyring" "$image" --version >/dev/null
+if ! docker run --rm -v "$vol-auth:/auth/antigravity" --entrypoint /bin/sh "$image" \
+  -c 'test ! -e /auth/antigravity/default'; then
+  echo "FAIL: empty legacy volumes created a default Antigravity account" >&2
+  exit 1
+fi
+echo "ok:   no default account created"
 
 echo "== credential dirs are writable by UID 65532 =="
 docker run --rm --user 65532 --entrypoint /bin/sh "$image" -c \

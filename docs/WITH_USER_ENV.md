@@ -32,8 +32,8 @@ offers a clear account picker, and lets users save a human-friendly display
 alias without renaming the credential folder. Removing a folder stops polling
 but retains its historical usage as a deleted account.
 
-Existing single-account volumes are copied to `default` on first start and the
-original files are retained as a recovery copy. SQLite data is migrated
+Existing single-account volumes are copied to `default` once, on first start, and
+the original files are retained as a recovery copy. SQLite data is migrated
 automatically; no manual database step is required.
 
 ### What happens to history recorded before account discovery
@@ -134,7 +134,7 @@ bundles `agy` so both the login and the polling happen inside the container.
 Codex and Claude quota only needs the OAuth token file their CLI writes on any
 machine, so the image ships neither CLI.
 
-With `ANTIGRAVITY_SOURCE=cli`, the daemon spawns `agy` as a subprocess and keeps it
+For each Antigravity account, the daemon spawns `agy` as a subprocess and keeps it
 warm for five minutes (`agyDefaultWarmTTL`, `internal/api/antigravity_cli.go`).
 That drives the memory budget below.
 
@@ -149,7 +149,7 @@ That drives the memory budget below.
 | `docker-entrypoint-with-user-env.sh` | Allowlists the login command, starts D-Bus and the keyring, then drops to the `nonroot` user |
 | `scripts/test-entrypoint-dispatch.sh` | Allowlist contract tests (no Docker required) |
 | `scripts/test-with-user-env-image.sh` | Image smoke checks: bundled binary, absent CLIs, UID drop, volume writability |
-| `.github/workflows/ci.yml` (`with-user-env-image` job) | Runs both scripts and builds `linux/amd64` + `linux/arm64` |
+| `.github/workflows/with-user-env.yml` | Runs both scripts on native `linux/amd64` and `linux/arm64` runners |
 
 The image has these build stages:
 
@@ -239,17 +239,14 @@ first run. Copy the printed authorization URL into a browser, sign in, paste the
 returned code back into the terminal, then exit the CLI.
 
 Its OAuth session lives in the Linux Secret Service rather than a file, which is
-why this image carries D-Bus and gnome-keyring and why the service mounts both
-`antigravity-profile` and `antigravity-keyring`.
+why this image carries D-Bus and gnome-keyring. The profile and the keyring both
+live in the account's folder in the `antigravity-auth` volume.
 
-Enable the CLI source in your `.env` before starting the daemon:
+No `.env` setting is needed: the image sets `ANTIGRAVITY_AUTH_ROOT`, which enables
+the provider and polls every account through `agy`.
 
-```bash
-ANTIGRAVITY_ENABLED=true
-ANTIGRAVITY_SOURCE=cli
-```
-
-To log out, use the in-TUI `/logout` command, or delete the two volumes.
+To log out, use the in-TUI `/logout` command, or delete the account's folder from
+the `antigravity-auth` volume.
 
 ### Checking and clearing a login
 
@@ -320,14 +317,16 @@ and its auto-update is disabled.
 ## Volume reference
 
 One volume per credential store. No source tree, project directory, or host path is
-mounted into the login container. Deleting one volume logs out that provider only.
+mounted into the login container. Deleting one volume logs out that provider only. On an install
+upgraded from the single-account layout, delete the two legacy Antigravity volumes
+as well, or their login is copied back.
 
 | Volume | Mounted at | Written by | Contents |
 |---|---|---|---|
 | `antigravity-auth` | `/auth/antigravity` | `agy` + gnome-keyring | Per-account profile and encrypted OAuth session |
 | `codex-auth` | `/auth/codex` | you, then onWatch | `<alias>/auth.json` |
 | `claude-auth` | `/auth/claude` | earlier images, then onWatch | `default/.claude/.credentials.json` |
-| `antigravity-profile`, `antigravity-keyring` | `/legacy/...` | earlier images | Copied to `default` on first start |
+| `antigravity-profile`, `antigravity-keyring` | `/legacy/...` | earlier images | Copied to `default` once if they hold a login; empty on a new install |
 
 ---
 
@@ -371,24 +370,25 @@ arguments (including `onwatch codex profile save`) reach the daemon.
 
 `test-with-user-env-image.sh` covers: `agy` reports its version, no Codex, Claude,
 Bun, Node or npm binary is present, PID 1 runs as UID 65532, `agy install` is
-refused, and the credential directories are writable by UID 65532. The
-`--all-arch` cross build is build-only.
+refused, a fresh install gets no Antigravity account, and the credential
+directories are writable by UID 65532. The `--all-arch` cross build is build-only
+and needs emulation for the other architecture.
 
-Both run in CI on every push and pull request, alongside a `linux/amd64` +
-`linux/arm64` build.
+Both run in CI (`.github/workflows/with-user-env.yml`) on pushes to `main` and
+`fork-overlay` and on pull requests, natively on `linux/amd64` and `linux/arm64`.
 
 ---
 
 ## Measured resource budget
 
-Image and binary sizes measured **2026-11-22**, `linux/amd64`, Docker Desktop, with
-agy 1.5.14, before the Codex and Claude CLIs were removed. The memory rows were measured
+Image size measured **2026-12-23** and binary size **2026-11-22**, `linux/amd64`,
+Docker Desktop, with agy 1.5.14. The memory rows were measured
 **2026-10-25** with codex 0.164.0, claude-code 2.1.310, agy 1.4.7 and have not been
 re-measured since the bump:
 
 | Measurement | Value |
 |---|---|
-| Image size (`runtime` target) | 752 MB (`docker image inspect`, 2026-12-23) on Docker Desktop's containerd image store; it was 1.76 GB with the Codex and Claude CLIs |
+| Image size (`runtime` target) | 752 MB (`docker image inspect`, Docker Desktop's containerd image store) |
 | Daemon container, idle (onWatch + D-Bus + gnome-keyring) | 10.4 MiB |
 | `onwatch` process RSS | 23.3 MB |
 | `gnome-keyring-daemon` RSS | 8.3 MB |
@@ -405,9 +405,10 @@ and one warm session. This is an observation from the reported deployment,
 not a measurement of the new two-session default. Recheck memory after updating;
 the extra session trades memory for less startup CPU and disk I/O.
 
-**With CLI polling disabled (`ANTIGRAVITY_SOURCE=ide`), no managed `agy` process
-starts in the daemon and you can drop that limit to 128M.** The default source
-`both` also enables CLI polling.
+**With no Antigravity account, no `agy` process starts in the daemon and you can
+drop that limit to 128M.** Setting `ANTIGRAVITY_SOURCE=ide` does not have this
+effect: the image sets `ANTIGRAVITY_AUTH_ROOT`, so the source is ignored and every
+account polls through `agy`.
 
 ### Multi-account residency cap
 
@@ -469,9 +470,13 @@ Use the `agy-login` service.
 **`couldn't access control socket: .../keyring/control`** - harmless. gnome-keyring
 logs this while probing for an existing daemon before starting its own.
 
-**Login succeeds but onWatch shows no data** - confirm the provider is enabled in
-`.env` (`ANTIGRAVITY_ENABLED`, `ANTIGRAVITY_SOURCE=cli`) and check the account's
-health in the dashboard.
+**Login succeeds but onWatch shows no data** - check that polling is on for the
+account in the dashboard settings, then look for `agy` errors in
+`docker compose logs onwatch`.
+
+**An empty `default` Antigravity account you never logged in to** - earlier images
+created it from empty legacy volumes. Delete its folder and it stays gone:
+`docker compose exec onwatch rm -r /auth/antigravity/default`.
 
 **Credential files unwritable** - the entrypoint chowns the credential dirs to
 65532 at start, which requires the container to start as root. If you override
@@ -488,8 +493,6 @@ health in the dashboard.
   security updates unless the repository adopts a regular refresh process.
 - **Login TUI memory is unmeasured.** See
   [Measured resource budget](#measured-resource-budget).
-- **arm64 binaries are checksum-verified but never executed in CI.** The
-  cross-architecture job is build-only; running them would need qemu.
 - **The image is large** because of `agy`, Debian, D-Bus, gnome-keyring, and
   `libsecret-tools`. If you do not need Antigravity, the stock distroless image is
   the smaller option.

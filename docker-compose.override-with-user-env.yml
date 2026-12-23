@@ -40,7 +40,7 @@ services:
     # CLI polling keeps up to two ~190 MiB agy sessions warm by default.
     # Budget 768M for both sessions, daemon overhead, and page cache.
     # Re-measure with real accounts after changing the cap or CLI version.
-    # With CLI polling disabled, this can be reduced to 128M.
+    # With no Antigravity account no agy starts, and 128M is enough.
     # See docs/WITH_USER_ENV.md#measured-resource-budget.
     deploy:
       resources:
