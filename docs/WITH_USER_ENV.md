@@ -388,7 +388,7 @@ re-measured since the bump:
 
 | Measurement | Value |
 |---|---|
-| Image size (`runtime` target) | 1.76 GB (`docker image inspect`) on Docker Desktop's containerd image store (the 2026-08-10 figure of 342 MB came from the classic store and is not comparable) |
+| Image size (`runtime` target) | 752 MB (`docker image inspect`, 2026-12-23) on Docker Desktop's containerd image store; it was 1.76 GB with the Codex and Claude CLIs |
 | Daemon container, idle (onWatch + D-Bus + gnome-keyring) | 10.4 MiB |
 | `onwatch` process RSS | 23.3 MB |
 | `gnome-keyring-daemon` RSS | 8.3 MB |
