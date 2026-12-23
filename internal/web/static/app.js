@@ -13266,6 +13266,22 @@
     }
     renderMistralConnection(data);
   }
+  Object.assign(globalThis, {
+    API_BASE,
+    authFetch,
+    bothProviderNames,
+    escapeHTML,
+    formatClockTime,
+    getCurrentProvider,
+    isProviderTelemetryEnabled,
+    normalizeBothQuotas,
+    parseDateValue,
+    peakMetaForProvider,
+    refreshAll,
+    renderHomepageMetricsHTML,
+    sanitizeProviderCardKey,
+    toTitleCase
+  });
 
   // frontend/card-entrance.js
   var CARD_ENTRANCE_SETTLE_AFTER_LAST_END_MS = 120;

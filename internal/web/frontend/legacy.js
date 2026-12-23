@@ -15596,3 +15596,24 @@ function renderMistralCards(data) {
   }
   renderMistralConnection(data);
 }
+
+// static/fork_overlay.js is a separate classic script, so it only sees what is
+// put on globalThis. This block sits at the end of the file because
+// bothProviderNames is a const and cannot be read before its declaration.
+// test/fork_overlay.test.js fails when the overlay uses a name missing here.
+Object.assign(globalThis, {
+  API_BASE,
+  authFetch,
+  bothProviderNames,
+  escapeHTML,
+  formatClockTime,
+  getCurrentProvider,
+  isProviderTelemetryEnabled,
+  normalizeBothQuotas,
+  parseDateValue,
+  peakMetaForProvider,
+  refreshAll,
+  renderHomepageMetricsHTML,
+  sanitizeProviderCardKey,
+  toTitleCase,
+});
