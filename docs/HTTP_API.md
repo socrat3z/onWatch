@@ -15,6 +15,9 @@ Content-Type: application/json
 
 Aliases are non-secret metadata. They never move credential files or restore a
 deleted account, which keeps account discovery and historical telemetry safe.
+Claude accounts use their own endpoints; see
+[Multiple Anthropic Accounts](ANTHROPIC_ACCOUNTS.md#in-the-dashboard).
+
 See [Multiple Accounts Per Provider](MULTI_ACCOUNT.md) for how accounts are
 discovered and what `&account=<id>` does on the read endpoints.
 

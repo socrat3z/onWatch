@@ -18,7 +18,7 @@ priority: medium
 <!-- SECTION:DESCRIPTION:BEGIN -->
 Severity S2 | Lens: Architect | Verdict: DEFER until a fifth provider needs multi-account, or the third manager bug that has to be fixed three times
 
-What & where: Execute the plan Phase 6 - collapse AnthropicAgentManager, AntigravityAgentManager, CodexAgentManager and MiniMaxAgentManager onto one generic supervisor over account.Source. The two new managers are already near-identical (compare internal/agent/anthropic_agent_manager.go:65-135 with internal/agent/antigravity_agent_manager.go:61-111); every fix in P2.1 and P3.2 must currently be written twice.
+What & where: Execute the plan Phase 6 - collapse AntigravityAgentManager, CodexAgentManager and MiniMaxAgentManager onto one generic supervisor over account.Source. The two new managers are already near-identical (see internal/agent/antigravity_agent_manager.go and codex_agent_manager.go; Anthropic accounts are upstream's now); every fix in P2.1 and P3.2 must currently be written twice.
 
 Why: Review section 4 - duplication is already producing parallel bugs.
 

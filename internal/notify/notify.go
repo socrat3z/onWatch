@@ -732,7 +732,9 @@ func notificationOverrideKey(provider, quotaKey string) string {
 // two accounts alert independently on the same quota.
 func (e *NotificationEngine) notificationQuotaKey(status QuotaStatus) string {
 	id := strings.TrimSpace(status.AccountID)
-	if id == "" || id == "0" || id == e.defaultAccountID(status.Provider) {
+	// Anthropic is excluded: upstream passes "" for the System default, and the
+	// row named "default" can be a separate login after a /login switch.
+	if id == "" || id == "0" || (normalizeNotificationProvider(status.Provider) != "anthropic" && id == e.defaultAccountID(status.Provider)) {
 		return status.QuotaKey
 	}
 	return id + ":" + status.QuotaKey

@@ -4,8 +4,8 @@ Track two or more accounts of the same provider side by side - a work Claude
 login and a personal one, two Antigravity profiles, several Codex logins - each
 with its own quota history, its own reset cycles, and its own credentials.
 
-Supported for **Antigravity** and **Codex**. (Anthropic uses stock single-account
-auth in this fork; see [with-user-env Image](WITH_USER_ENV.md#anthropic).) Each one discovers
+Supported for **Antigravity** and **Codex**. (Claude accounts are handled by stock
+onWatch; see [Multiple Anthropic Accounts](ANTHROPIC_ACCOUNTS.md).) Each one discovers
 accounts from a directory you control: one folder per account, holding exactly
 the credential file that provider's CLI already writes.
 

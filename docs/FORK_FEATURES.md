@@ -27,7 +27,7 @@ Upstream already supports multiple Codex, MiniMax and Alibaba Token Plan account
 - **Homepage grouping**: every multi-account provider renders as one card with one widget per account. The mapping lives in `MULTI_ACCOUNT_PROVIDER_KEYS` in `internal/web/static/fork_overlay.js`; stock Codex, MiniMax and Alibaba keep their upstream pickers and are only registered there so the homepage groups them.
 - Docs: [MULTI_ACCOUNT.md](MULTI_ACCOUNT.md).
 
-Anthropic multi-account is stock upstream ([ANTHROPIC_ACCOUNTS.md](ANTHROPIC_ACCOUNTS.md)), including its schema migration and header picker. The fork adds nothing to it, and the Home view shows upstream's primary Claude account only. In the `with-user-env` image only the default Claude login is wired up.
+Anthropic multi-account is stock upstream ([ANTHROPIC_ACCOUNTS.md](ANTHROPIC_ACCOUNTS.md)), including its schema migration and header picker. The fork adds nothing to it, and the Home view shows upstream's primary Claude account only. In the `with-user-env` image only the default Claude login is read directly; more accounts are added as profile accounts ([WITH_USER_ENV.md](WITH_USER_ENV.md#anthropic)).
 
 ## 3. Antigravity CLI fixes
 
@@ -48,7 +48,6 @@ Anthropic multi-account is stock upstream ([ANTHROPIC_ACCOUNTS.md](ANTHROPIC_ACC
 ## 6. Small fixes and repo hygiene
 
 - SQLite opens with `_txlock=immediate` (`internal/store/store.go`) to avoid `SQLITE_BUSY_SNAPSHOT` in read-then-write transactions.
-- `cmd/onwatch/setup.go` - interactive prompts stop on EOF instead of looping.
 - `cmd/onwatch/codex_profiles.go` - a profiles path that is not a directory is an error.
 - `internal/config/config.go` - on Windows the server binds `127.0.0.1` unless `ONWATCH_HOST` is set.
 - `app.sh --integration` and `make integration`.
@@ -59,4 +58,4 @@ Anthropic multi-account is stock upstream ([ANTHROPIC_ACCOUNTS.md](ANTHROPIC_ACC
 
 ## Proposed, not built
 
-- [Scheduled quota primer](plans/QUOTA_WINDOW_PRIMER_MULTI_ANGLE_REVIEW.md) - a plan to send a tiny request at a chosen time. No code exists. It overlaps upstream's Codex auto quota-starter.
+- [Scheduled quota primer](plans/QUOTA_WINDOW_PRIMER_MULTI_ANGLE_REVIEW.md) - a plan to send a tiny request at a chosen time. No code exists. Upstream's Codex and Claude auto quota-starters now cover starting an idle window; only the chosen-time scheduling is left.

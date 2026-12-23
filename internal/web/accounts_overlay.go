@@ -191,8 +191,8 @@ func providerUsageAccountID(usage map[string]interface{}) int64 {
 }
 
 // accountIdentity says which account a payload belongs to. The combined
-// dashboard has no account picker, so without this the Anthropic and
-// Antigravity cards show numbers with no indication of whose they are.
+// dashboard has no account picker, so without this the Antigravity
+// cards show numbers with no indication of whose they are.
 // accountCount lets the UI stay completely unchanged on a single-account
 // install and only add labelling once a second account exists.
 func (h *Handler) accountIdentity(provider string, accountID int64) map[string]interface{} {

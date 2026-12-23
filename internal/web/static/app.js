@@ -13007,7 +13007,7 @@
     }
     initMiniMaxAccountTabs();
     initProviderAccountPicker();
-    if (getCurrentProvider() === "anthropic" || getCurrentProvider() === "antigravity") {
+    if (getCurrentProvider() === "antigravity") {
       await loadProviderAccounts(getCurrentProvider());
     }
     loadAlibabaAccount();

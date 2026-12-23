@@ -20,7 +20,7 @@ the one-shot login command:
 
 ```bash
 docker compose --profile login run --rm -e ONWATCH_LOGIN_ACCOUNT=work codex-login
-docker compose --profile login run --rm claude-login   # Claude: default account only (see Anthropic)
+docker compose --profile login run --rm claude-login   # Claude: see Anthropic for a second account
 docker compose --profile login run --rm -e ONWATCH_LOGIN_ACCOUNT=work agy-login
 ```
 
@@ -153,10 +153,11 @@ exception drives the memory budget below.
 | `scripts/test-with-user-env-image.sh` | Image smoke checks: staged binaries, pruning, UID drop, volume writability |
 | `.github/workflows/ci.yml` (`with-user-env-image` job) | Runs both scripts and builds `linux/amd64` + `linux/arm64` |
 
-The image has three build stages:
+The image has these build stages:
 
 | Stage | Base | Role |
 |-------|------|------|
+| `modules`, `frontend` | `golang:1.25-alpine` | Download Go modules and bundle the dashboard JS (same as the stock Dockerfile) |
 | `builder` | `golang:1.25-alpine` | Compiles the static onWatch binary (shared with the stock Dockerfile) |
 | `cli-installer` | `debian:bookworm-slim` | Throwaway. Downloads and checksums the pinned CLI archives, stages one native binary each |
 | `runtime` | `debian:bookworm-slim` | Final image. Debian rather than distroless because the vendor CLIs are glibc binaries needing a Secret Service |
@@ -230,14 +231,37 @@ The daemon uses stock onWatch Anthropic auth, which reads
 daemon's `$HOME/.claude` to `/auth/claude/default/.claude` before it starts, and
 the daemon refreshes that one login itself.
 
-Only the **default** Claude account is polled. A login made with
-`ONWATCH_LOGIN_ACCOUNT=<other>` is stored under `/auth/claude/<other>` but is not
-read by the daemon. The `claude-login` service shares no lock with the daemon,
-so avoid running `claude auth login` at the same moment the daemon refreshes.
-If you would rather not run an interactive flow in the container at all, Anthropic
-also supports a long-lived token: run `claude setup-token` on a machine with a
-browser, then set the printed value as `CLAUDE_CODE_OAUTH_TOKEN`. That path needs
-no volume and no login container.
+The `claude-login` service shares no lock with the daemon, so avoid running
+`claude auth login` at the same moment the daemon refreshes.
+
+#### More than one Claude account
+
+The daemon reads only the `default` login directly. A second account is added as
+an onWatch [profile account](ANTHROPIC_ACCOUNTS.md#profile-accounts), which
+onWatch refreshes itself. Log in under its own name, copy that credentials file
+into the data directory, and restart:
+
+```bash
+docker compose --profile login run --rm -e ONWATCH_LOGIN_ACCOUNT=work claude-login
+docker compose exec -u nonroot onwatch sh -c 'mkdir -p /data/anthropic-profiles && cp /auth/claude/work/.claude/.credentials.json /data/anthropic-profiles/work.json'
+docker compose restart onwatch
+```
+
+Once onWatch refreshes the copy, the file left in `claude-auth` stops working.
+To log that account in again, repeat all three steps.
+
+Without an interactive flow in the container, set `ANTHROPIC_TOKEN` (the default
+account) or `ANTHROPIC_TOKEN_<NAME>` in `.env` instead.
+
+#### Auto-starting the five-hour session
+
+Upstream's opt-in **Auto-start five-hour session** setting (Beta, off by default,
+also `ANTHROPIC_AUTO_START_5H=true`) works in this image, because the image ships
+the `claude` CLI. Turning it on makes the daemon container run `claude -p`
+itself, with tools, hooks and MCP servers switched off. The entrypoint allowlist
+does not cover that call, and the CLI process inherits the daemon's environment,
+including the other provider keys from `.env`. Leave it off to keep the CLIs
+login-only.
 
 ### Antigravity
 

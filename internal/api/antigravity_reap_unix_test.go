@@ -25,13 +25,12 @@ func TestAgySessionCleanupReapsProcess(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() {
-				if cmd.ProcessState == nil {
-					killAgyTree(cmd.Process, false)
-					_ = cmd.Wait()
-				}
-			})
-			sess := &agySession{pty: p, cmd: cmd}
+			sess := &agySession{pty: p, cmd: cmd, waitDone: make(chan struct{})}
+			go func() {
+				_ = cmd.Wait()
+				close(sess.waitDone)
+			}()
+			t.Cleanup(func() { killAgyTree(cmd.Process, false) })
 			switch path {
 			case "eviction":
 				runner.sess = sess

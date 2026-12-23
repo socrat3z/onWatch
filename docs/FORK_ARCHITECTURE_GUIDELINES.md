@@ -70,7 +70,7 @@ To maintain a predictable codebase and avoid catastrophic merge conflicts:
 
 ### Principle 5: Overlay Asset Architecture (CSS & JavaScript)
 - Monolithic frontend files (`app.js`, `style.css`, `dashboard.html`) are the highest-conflict files in web applications.
-- **Rule**: Do not insert hundreds of lines into `app.js` or `style.css`.
+- **Rule**: Do not insert hundreds of lines into `frontend/legacy.js` (the source of the generated `app.js`) or `style.css`. Never edit `static/app.js` by hand.
 - **Pattern**:
   - Fork JavaScript lives in `internal/web/static/fork_overlay.js`.
   - Fork CSS lives in `internal/web/static/fork_overlay.css`.

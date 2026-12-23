@@ -1511,11 +1511,7 @@ func promptYesNo(reader *bufio.Reader, prompt string, defaultYes bool) bool {
 		suffix = "(Y/n)"
 	}
 	fmt.Printf("  %s %s: ", prompt, suffix)
-	line, err := reader.ReadString('\n')
-	if err != nil && len(line) == 0 {
-		return false
-	}
-	input := strings.ToLower(strings.TrimSpace(line))
+	input := strings.ToLower(readLine(reader))
 	if input == "" {
 		return defaultYes
 	}
