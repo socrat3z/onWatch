@@ -8,8 +8,6 @@ labels:
   - review-multi-account
   - rev-p4-1
 dependencies: []
-documentation:
-  - docs/reviews/MULTI_ACCOUNT_MULTI_ANGLE_REVIEW.md
 priority: medium
 ---
 
@@ -22,7 +20,7 @@ What & where: Execute the plan Phase 6 - collapse AntigravityAgentManager, Codex
 
 Why: Review section 4 - duplication is already producing parallel bugs.
 
-Source: docs/reviews/MULTI_ACCOUNT_MULTI_ANGLE_REVIEW.md section 7, item P4.1 (deferred - kept as a draft, not open work)
+Source: the former multi-account review (no longer in the repo), section 7, item P4.1 (deferred - kept as a draft, not open work)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

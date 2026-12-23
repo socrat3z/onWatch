@@ -1,6 +1,6 @@
 # onWatch Fork Features & Upstream Delta
 
-What this fork carries on top of upstream (`onllm-dev/onWatch`). Every section names files that exist. Anything not in this document is stock upstream. For the review that produced this list and the plan for shrinking it, see [FORK_DELTA_MULTI_ANGLE_REVIEW.md](FORK_DELTA_MULTI_ANGLE_REVIEW.md).
+What this fork carries on top of upstream (`onllm-dev/onWatch`). Every section names files that exist. Anything not in this document is stock upstream. Ideas for shrinking it are drafts in `backlog/drafts/`.
 
 Stock behaviour the fork deliberately does **not** change: Anthropic authentication (OAuth refresh, rate-limit handling, credential files) and Anthropic multi-account, `provider_accounts` and Codex/MiniMax/Alibaba multi-account, OpenRouter as a provider, the Codex auto quota-starter, and `internal/testutil/testhome`.
 
@@ -13,7 +13,7 @@ Upstream's container is a distroless image, so Antigravity's interactive login a
 - `Dockerfile.with-user-env` - Debian runtime with `agy`, pinned by version and SHA-512. No Codex or Claude CLI: upstream's multi-account support reads credential files.
 - `docker-compose.override-with-user-env.yml` - one named volume per credential store and a one-shot `agy-login` service that gets no `.env` and no `/data`.
 - `docker-entrypoint-with-user-env.sh` - allows only bare `agy` (other `agy` arguments exit 64), validates `ONWATCH_LOGIN_ACCOUNT`, starts D-Bus and gnome-keyring, and links the daemon's `$HOME/.claude` to a default Claude login left by an earlier image.
-- `scripts/test-entrypoint-dispatch.sh`, `scripts/test-with-user-env-image.sh` - dispatch and image checks.
+- `scripts/test-entrypoint-dispatch.sh`, `scripts/test-with-user-env-image.sh` - entrypoint and image checks, run by `.github/workflows/with-user-env.yml`.
 - `mise.toml` - build and push tasks for the image.
 - Docs: [WITH_USER_ENV.md](WITH_USER_ENV.md).
 

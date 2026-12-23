@@ -8,8 +8,6 @@ labels:
   - review-multi-account
   - rev-p4-3
 dependencies: []
-documentation:
-  - docs/reviews/MULTI_ACCOUNT_MULTI_ANGLE_REVIEW.md
 priority: low
 ---
 
@@ -22,7 +20,7 @@ What & where: Make all three header pickers (Codex, MiniMax, provider-account) k
 
 Why: Review section 5 - role=listbox promises keyboard semantics the implementation does not provide, which is worse for screen-reader users than no role at all.
 
-Source: docs/reviews/MULTI_ACCOUNT_MULTI_ANGLE_REVIEW.md section 7, item P4.3 (deferred - kept as a draft, not open work)
+Source: the former multi-account review (no longer in the repo), section 7, item P4.3 (deferred - kept as a draft, not open work)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
